@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quant Platform - Phase 1 data desk</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="glyph" aria-hidden="true">▤</span>
+    <div>
+      <h1>Quant Platform</h1>
+      <p class="sub">Phase 1 - data foundation. Nothing here is a backtest, a model or an order.</p>
+    </div>
+  </div>
+  <div class="chips" id="chips"></div>
+</header>
+
+<nav id="tabs" role="tablist" aria-label="Desk sections">
+  <button class="tab active" data-tab="desk" role="tab">◧ Desk</button>
+  <button class="tab" data-tab="tape" role="tab">◈ Tape</button>
+  <button class="tab" data-tab="book" role="tab">◱ Book</button>
+  <button class="tab" data-tab="quality" role="tab">⚑ Quality</button>
+  <button class="tab" data-tab="runs" role="tab">↻ Runs</button>
+  <button class="tab" data-tab="ledger" role="tab">¶ Ledger</button>
+  <button class="tab" data-tab="actions" role="tab">⚙ Actions</button>
+</nav>
+
+<main>
+  <section class="pane active" id="pane-desk">
+    <div id="first-run" class="card warn hidden">
+      <h2>Empty database</h2>
+      <p id="first-run-why"></p>
+      <p>The recorder on the Actions tab replays the eight tapes that were captured from the vendor,
+      so the desk fills itself without a live call and without inventing a number.</p>
+      <button class="primary" data-action="replay_tapes">Load the recorded tapes</button>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <div class="split">
+      <div class="card">
+        <h2>Venues with data</h2>
+        <table class="grid" id="coverage"><thead><tr><th>market</th><th>exchange</th><th>names</th></tr></thead><tbody></tbody></table>
+        <p class="note" id="coverage-note"></p>
+      </div>
+      <div class="card">
+        <h2>Providers <button class="ghost" id="probe-now">↻ probe</button></h2>
+        <table class="grid" id="providers"><thead><tr><th>state</th><th>provider</th><th>answer</th></tr></thead><tbody></tbody></table>
+        <p class="note">A probe is the only read that touches a vendor. Refusals are quoted, not paraphrased.</p>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Latest run</h2>
+      <div id="latest-run" class="mono small"></div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-tape">
+    <div class="controls">
+      <label for="instrument-filter">find</label>
+      <input id="instrument-filter" type="search" placeholder="RELIANCE, NSE, ^NSEI..." autocomplete="off">
+      <select id="instrument-select" size="1"></select>
+      <label for="days">window</label>
+      <select id="days">
+        <option value="60">60 days</option>
+        <option value="180" selected>180 days</option>
+        <option value="400">400 days</option>
+        <option value="2000">everything</option>
+      </select>
+      <button class="primary" id="load-tape">read tape</button>
+      <span class="note" id="tape-note"></span>
+    </div>
+    <div class="card">
+      <div class="chart-head" id="chart-head"></div>
+      <canvas id="chart" width="1180" height="330" aria-label="candle chart with quality flags"></canvas>
+      <div class="legend">
+        <span><i class="sw up"></i> close above open</span>
+        <span><i class="sw down"></i> close below open</span>
+        <span><i class="sw warn"></i> warning verdict</span>
+        <span><i class="sw err"></i> error verdict</span>
+        <span class="note">a flagged bar keeps the numbers as printed - the platform labels, never repairs</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Sessions</h2>
+      <table class="grid" id="tape-table"><thead><tr>
+        <th>session</th><th class="num">open</th><th class="num">high</th><th class="num">low</th>
+        <th class="num">close</th><th class="num">volume</th><th>source</th><th>verdict</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-book">
+    <div class="controls">
+      <label for="book-account">account</label>
+      <select id="book-account"><option value="">all accounts</option></select>
+      <label for="book-asof">as at</label>
+      <input id="book-asof" type="text" placeholder="YYYY-MM-DD, blank is today" autocomplete="off">
+      <button class="primary" id="load-book">read book</button>
+      <button data-action="migrate">⇪ Migrate schema</button>
+      <span class="note" id="book-note"></span>
+    </div>
+    <div class="tiles" id="book-tiles"></div>
+    <div class="card">
+      <h2>Declared positions</h2>
+      <div class="scroll">
+        <table class="grid" id="book-table"><thead><tr>
+          <th>instrument</th><th>name</th><th>account</th><th class="num">units</th>
+          <th class="num">cost</th><th class="num">mark</th><th>session</th><th class="num">value</th>
+          <th class="num">unrealised</th><th class="num">in base</th><th>fx</th><th>verdict</th><th></th>
+        </tr></thead><tbody></tbody></table>
+      </div>
+      <p class="note" id="book-excluded"></p>
+      <p class="legend">
+        <span class="note">a mark is the newest stored daily close, never a guess: no tape means the row
+        prints why and stays out of the totals</span>
+      </p>
+    </div>
+    <div class="split">
+      <div class="card">
+        <h2>Declare a position</h2>
+        <p class="note">This is the only way a holding enters the platform. Nothing here infers that you
+        own a name because its tape is stored.</p>
+        <label for="book-instrument">instrument (NSE:RELIANCE, or a bare name stored on one venue only)</label>
+        <input id="book-instrument" type="text" placeholder="NSE:RELIANCE, BSE:TCS, AAPL" autocomplete="off">
+        <label for="book-quantity">units</label>
+        <input id="book-quantity" type="text" value="25" inputmode="decimal">
+        <label for="book-cost">average cost per unit (blank is unknown, not unchanged)</label>
+        <input id="book-cost" type="text" value="" inputmode="decimal">
+        <label for="book-account-set">account label</label>
+        <input id="book-account-set" type="text" value="primary" autocomplete="off">
+        <label for="book-opened">opened on (YYYY-MM-DD, optional)</label>
+        <input id="book-opened" type="text" value="" autocomplete="off">
+        <label for="book-position-note">note</label>
+        <input id="book-position-note" type="text" value="" autocomplete="off">
+        <button class="primary" data-action="holding_set">⇱ Record this position</button>
+        <p class="note" id="book-last-write">nothing written from this tab yet</p>
+      </div>
+      <div class="card">
+        <h2>Positions file</h2>
+        <p class="note">One row per position, stated as it stands. Good rows land, bad rows are named by
+        line and nothing is half-written.</p>
+        <label for="book-csv">CSV inside this project</label>
+        <input id="book-csv" type="text" value="data/seed/positions_template.csv" autocomplete="off">
+        <button class="primary" data-action="holding_import">⇊ Import positions</button>
+        <p class="note" id="book-refused"></p>
+        <h2>Header it expects</h2>
+        <pre id="book-template" class="mono small">reading…</pre>
+        <p class="note" id="book-template-note">
+          <code>data/seed/positions_template.csv</code> ships with placeholder names so importing it
+          unedited stores nothing and says so.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-quality">
+    <div class="card">
+      <h2>Freshness per instrument</h2>
+      <table class="grid" id="quality-table"><thead><tr>
+        <th>instrument</th><th>name</th><th class="num">bars</th><th>first</th><th>last</th>
+        <th class="num">flagged</th><th>sources</th>
+      </tr></thead><tbody></tbody></table>
+    </div>
+    <div class="card">
+      <h2>Standing verdicts by rule</h2>
+      <table class="grid" id="codes-table"><thead><tr><th>code</th><th>severity</th><th class="num">sessions</th></tr></thead><tbody></tbody></table>
+      <p class="note">Counted from the issue ledger, so this is what a run found, not what a guess would say.</p>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-runs">
+    <div class="card">
+      <h2>Run ledger</h2>
+      <table class="grid" id="runs-table"><thead><tr>
+        <th>run</th><th>kind</th><th>status</th><th>started</th><th>provider</th><th>counts</th><th>error</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="note">A row left <span class="pill abandon">abandoned</span> was started by a process that died; the reaper names it.</p>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-ledger">
+    <div class="card">
+      <h2>Issue ledger</h2>
+      <table class="grid" id="issues-table"><thead><tr>
+        <th>created</th><th>severity</th><th>code</th><th>instrument</th><th>session</th><th>what the numbers were</th>
+      </tr></thead><tbody></tbody></table>
+      <p class="note">Every row here came from a stored bar that broke a rule. The bar itself was kept.</p>
+    </div>
+  </section>
+
+  <section class="pane" id="pane-actions">
+    <div class="split">
+      <div class="card">
+        <h2>Offline paths</h2>
+        <p class="note">No network, no key. These read the recorded payloads under tests/fixtures.</p>
+        <button class="primary" data-action="replay_tapes">⇊ Replay the 8 recorded tapes</button>
+        <button data-action="validate">⚖ Re-validate what is stored</button>
+        <button data-action="migrate">⇪ Migrate schema</button>
+      </div>
+      <div class="card">
+        <h2>Live fetch</h2>
+        <p class="note">One typed name resolves to every venue that publishes it: RELIANCE is fetched on NSE and BSE.</p>
+        <label for="symbols">symbols</label>
+        <input id="symbols" type="text" value="NSE:RELIANCE" placeholder="RELIANCE, TCS.BO, AAPL">
+        <label for="live-days">lookback days</label>
+        <input id="live-days" type="number" value="60" min="5" max="2000">
+        <button class="primary" data-action="live">↧ Fetch, validate, store</button>
+        <p class="note" id="live-note">A feed that refuses is named in the manifest with its own words.</p>
+      </div>
+      <div class="card">
+        <h2>Universe fetch</h2>
+        <label for="universe">universe</label>
+        <input id="universe" type="text" value="NIFTY50">
+        <label for="universe-limit">names (whole companies on both Indian venues)</label>
+        <input id="universe-limit" type="number" value="4" min="1" max="60">
+        <button data-action="universe">↧ Fetch universe</button>
+      </div>
+      <div class="card">
+        <h2>Manual override</h2>
+        <label for="csv">editable CSV tape</label>
+        <input id="csv" type="text" value="tests/fixtures/sample_bars.csv">
+        <button data-action="manual_csv">⇱ Ingest this file</button>
+        <p class="note">Edit that file and re-run it: paste a row twice and the ledger prints DUPLICATE_SESSION,
+        break the high/low order and OHLC_RELATION prints with your numbers. Nothing is repaired.</p>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Last result <span class="note" id="result-meta"></span></h2>
+      <pre id="result" class="mono small">nothing run from this tab yet</pre>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span id="foot-left">stdlib server, loopback only</span>
+  <span class="note" id="foot-right"></span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

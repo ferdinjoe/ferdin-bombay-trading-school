@@ -1,0 +1,5 @@
+horizon,ticker,target date,forecast close,forecast move % (path),direct head %,+/-1 sigma %,cost of a round trip %,"raw signal, gate ignored",recommendation
+Tomorrow (1 session),RELIANCE.NS,2026-11-17,1350.54,0.43,0.43,1.05,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon
+Next days (3 sessions),RELIANCE.NS,2026-11-19,1361.95,1.28,,1.82,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon
+Next week (5 sessions),RELIANCE.NS,2026-11-23,1372.35,2.05,0.26,2.51,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon
+Next month (21 sessions),RELIANCE.NS,2026-12-15,1382.68,2.82,2.83,5.3,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon

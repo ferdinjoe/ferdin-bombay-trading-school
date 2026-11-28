@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Structure Desk — drawing layer pixel proof</title>
+<style>
+  body{margin:0;padding:18px 20px;background:#0a0d12;color:#d8e2ee;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  h1{font-size:14px;margin:0 0 4px}
+  .sub{color:#8c9cb0;margin:0 0 14px}
+  canvas{display:block;width:1600px;height:520px;background:#0d1117;border:1px solid #202a38}
+  #tally{font-weight:700;margin:12px 0}
+  #tally.ok{color:#26b376}#tally.bad{color:#e34f5c}
+  li{margin:1px 0;white-space:pre-wrap}
+  .pass{color:#26b376}.fail{color:#e34f5c}
+  .note{color:#8c9cb0;margin-top:12px;max-width:980px}
+</style>
+</head>
+<body>
+<h1>Drawing layer pixel proof</h1>
+<p class="sub">Synthetic tape, no network. Every shape is built through <code>SD.Draw.pointer()</code> with real canvas
+   pixels and painted by the real <code>SD.Chart</code> renderer, then the frame is diffed against the same frame with the
+   layer off — so every pixel counted below is ink the drawing layer alone produced. The canvas is then narrowed under a
+   committed shape to prove the anchors live in bar/price space and not in pixels.</p>
+<canvas id="a" width="1600" height="520"></canvas>
+<div id="tally">running…</div>
+<ul id="log"></ul>
+<p class="note">The magnet is off for the geometry checks, which need the exact prices they asked for, and back on for
+   the one check that asserts a cursor landing a hair off a bar high pins the level to the price the tape really traded.</p>
+
+<script>
+  /* Any uncaught error in the proof below would leave the tally stuck on "running…", so surface it here. */
+  window.addEventListener('error', function (e) {
+    document.getElementById('tally').className = 'bad';
+    document.getElementById('tally').textContent = 'THREW: ' + e.message + ' at ' + (e.filename || '') + ':' + e.lineno;
+  });
+</script>
+<script src="../js/util.js"></script>
+<script src="../js/data.js"></script>
+<script src="../js/analysis.js"></script>
+<script src="../js/draw.js"></script>
+<script src="../js/chart.js"></script>
+<script>
+(function () {
+  'use strict';
+  const U = SD.U;
+  const D = SD.Draw;
+  const CFG = { pivotWidth: 3, closeWeight: 0.75, lookback: 4, atrPeriod: 14, rvolThreshold: 1.3, sustainBars: 2,
+    breakMargin: 0.15, requireVolume: true, dojiBody: 0.12, dojiRange: 0.35, hammerBody: 0.34, hammerShadow: 2, hammerRange: 0.7 };
+
+  const N = 120;
+  const bars = [];
+  for (let i = 0; i < N; i++) {
+    const c = 100 + i * 0.35 + 6 * Math.sin(i / 5.5);
+    bars.push({ t: Date.UTC(2026, 0, 5) + i * 86400000, o: c - 0.5, h: c + 1.3, l: c - 1.5, c: c, v: 1e6 + i * 9000, closed: true });
+  }
+  const series = { symbol: 'DRAWPROOF', currency: 'USD', decimals: 2, intervalSeconds: 86400, granularity: '1d', timezone: 'UTC' };
+  series.bars = bars;
+  const model = SD.Analysis.run(series, CFG);
+  let LO = Infinity, HI = -Infinity;
+  bars.forEach(b => { LO = Math.min(LO, b.l); HI = Math.max(HI, b.h); });
+  const P = f => U.round(LO + f * (HI - LO), 4);            // a price a fraction of the way up the visible tape
+
+  /* Each scene opens its own book, so a book left behind by an earlier run of this page would paint
+     shapes the page only just drew and count them as new ones. The palette keys are shared with the
+     real Desk on this origin, so those are put back exactly as they were found. */
+  const SHARED = {};
+  ['drawStyle', 'drawSnap', 'drawHidden'].forEach(k => { SHARED['sd:' + k] = localStorage.getItem('sd:' + k); });
+  function sweepProofBooks() {
+    Object.keys(localStorage).filter(k => /^sd:draw\.DRAWPROOF/.test(k)).forEach(k => localStorage.removeItem(k));
+  }
+  sweepProofBooks();
+
+  const OPT = { mode: 'candles', volume: true, structure: false, dojis: false, hammers: false, levels: false,
+    trend: false, fib: false, log: false, studies: [], tz: 'UTC', interval: '1d', live: false, mouseY: null, replay: null };
+
+  const canvas = document.getElementById('a');
+  const ctx2d = canvas.getContext('2d', { willReadFrequently: true });
+  const chart = SD.Chart.make(canvas);
+  const results = [];
+  const clock = { frames: 0, pixels: 0 };
+  function check(name, ok, detail) {
+    results.push({ name: name, ok: !!ok, detail: detail });
+    document.getElementById('tally').textContent = 'running… ' + results.length + ' checks done · last: ' + name;
+  }
+
+  function frame(layer) {
+    const lay = chart.render(model, Object.assign({}, OPT, { draw: layer }));
+    if (lay) D.attach({ geom: lay, model: model, dec: model.dec, interval: '1d', tz: 'UTC' });
+    return lay;
+  }
+  function snap() { return ctx2d.getImageData(0, 0, canvas.width, canvas.height).data; }
+  /* The layer's own ink: same tape, same renderer, drawings on against drawings off. Buckets are keyed
+     by pixel column so a line walk costs a handful of lookups instead of a scan of every inked pixel. */
+  function inkOf(on, off) {
+    const dpr = canvas.width / canvas.clientWidth;
+    const pts = [], byCol = new Map();
+    for (let y = 0; y < canvas.height; y++) {
+      for (let x = 0; x < canvas.width; x++) {
+        const k = (y * canvas.width + x) * 4;
+        if (Math.abs(on[k] - off[k]) + Math.abs(on[k + 1] - off[k + 1]) + Math.abs(on[k + 2] - off[k + 2]) > 8) {
+          const cx = x / dpr, cy = y / dpr;
+          pts.push({ x: cx, y: cy, rgb: [on[k], on[k + 1], on[k + 2]] });
+          const key = Math.round(cx);
+          let col = byCol.get(key);
+          if (!col) { col = []; byCol.set(key, col); }
+          col.push(cy);
+        }
+      }
+    }
+    clock.frames++; clock.pixels += pts.length;
+    return { pts: pts, byCol: byCol, w: canvas.clientWidth, h: canvas.clientHeight };
+  }
+  function paintDiff() { const on = snap(); frame(null); const off = snap(); return inkOf(on, off); }
+  function scene(name, build) {
+    D.load('DRAWPROOF-' + name, '1d');
+    D.setHiddenAll(false);
+    const lay = frame(D.layer());                 // establish the geometry the pointer works in
+    build(lay);
+    D.select(null);                               // selection handles are chrome, not the shape
+    return { lay: frame(D.layer()), ink: paintDiff() };
+  }
+  function countAt(ink, x, y, tol) {
+    const t = (tol === undefined ? 1.6 : tol) + 0.5, r = Math.ceil(t);
+    let n = 0;
+    for (let k = Math.round(x) - r; k <= Math.round(x) + r; k++) {
+      const col = ink.byCol.get(k);
+      if (!col) continue;
+      for (let i = 0; i < col.length; i++) if (Math.abs(col[i] - y) <= t) n++;
+    }
+    return n;
+  }
+  const has = (ink, x, y, tol) => countAt(ink, x, y, tol) > 0;
+  /* Walk the straight line the shape claims to be and count the samples that carry ink. */
+  function walk(ink, x0, y0, x1, y1, tol) {
+    const steps = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0)));
+    let hit = 0; const miss = [];
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      if (has(ink, x, y, tol)) hit++; else miss.push(Math.round(x));
+    }
+    return { hit: hit, steps: steps + 1, miss: miss.slice(0, 6), pct: hit / (steps + 1) };
+  }
+  function covers(ink, y, x0, x1, tol) {
+    const steps = Math.round(x1 - x0); let hit = 0;
+    for (let x = x0; x <= x1; x++) if (has(ink, x, y, tol)) hit++;
+    return hit / (steps + 1);
+  }
+  /* A dashed stroke leaves a pixel column with no ink anywhere near the line; a solid one never does.
+     Sampling every column with zero tolerance is what tells "the traded part" from "the guess". */
+  function dashStats(ink, x0, y0, x1, y1) {
+    const steps = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0)));
+    let hit = 0, run = 0; const gaps = [];
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      if (countAt(ink, x, y, 0)) { hit++; if (run) gaps.push(run); run = 0; } else run++;
+    }
+    if (run) gaps.push(run);
+    return { hit: hit, steps: steps + 1, pct: hit / (steps + 1), gaps: gaps.length,
+      widest: gaps.reduce((a, b) => Math.max(a, b), 0) };
+  }
+  const colDist = (p, rgb) => p.rgb.reduce((a, v, j) => a + Math.abs(v - rgb[j]), 0);
+  const BLUE = [75, 163, 216], BLUE_HEX = '#4ba3d8', GOLD = [242, 181, 60];
+
+  function drag(lay, kind, a, b, more) {
+    D.setTool(kind);
+    const pt = q => [lay.xFor(q[0]), lay.yFor(q[1])];
+    const s0 = pt(a), s1 = pt(b);
+    D.pointer('down', s0[0], s0[1], {});
+    D.pointer('move', s1[0], s1[1], {});
+    D.pointer('up', s1[0], s1[1], {});
+    (more || []).forEach(p => {
+      const m0 = pt(p[0]), m1 = pt(p[1]);
+      D.pointer('down', m0[0], m0[1], {});
+      D.pointer('move', m1[0], m1[1], {});
+      D.pointer('up', m1[0], m1[1], {});
+    });
+    D.select(null);
+    return D.list();
+  }
+
+  D.setSnap(false);
+
+  /* ---------------------------------------------------------------- 1. a trendline is ink on its own line */
+  const A = [20, P(0.25)], B = [84, P(0.72)];
+  const s1 = scene('segment', lay => drag(lay, 'segment', A, B));
+  {
+    const x0 = s1.lay.xFor(A[0]), y0 = s1.lay.yFor(A[1]), x1 = s1.lay.xFor(B[0]), y1 = s1.lay.yFor(B[1]);
+    const w = walk(s1.ink, x0, y0, x1, y1, 1.8);
+    check('a trendline drags onto the canvas as ink on its own straight line', w.pct > 0.98,
+      'ink on ' + w.hit + '/' + w.steps + ' samples (' + U.round(w.pct * 100, 1) + '%) · first missed columns ' + w.miss.join(','));
+    const stray = s1.ink.pts.filter(p => p.x < x0 - 6 || p.x > x1 + 6 || p.y < Math.min(y0, y1) - 6 || p.y > Math.max(y0, y1) + 6);
+    check('nothing is painted outside the two anchors the trader released', stray.length === 0,
+      stray.length + ' stray pixels' + (stray.length ? ' e.g. ' + U.round(stray[0].x, 1) + ',' + U.round(stray[0].y, 1) : '') +
+      ' · allowed x ' + U.round(x0 - 6, 1) + '–' + U.round(x1 + 6, 1));
+    const tint = s1.ink.pts.filter(p => colDist(p, BLUE) < 90).length;
+    check('the shape is painted in the palette colour, not the chart\'s own ink', tint > w.hit * 0.6,
+      tint + ' of ' + s1.ink.pts.length + ' ink pixels are #4ba3d8-ish');
+  }
+
+  /* ---------------------------------------------------------------- 2. a ray projects, a segment does not */
+  const s2 = scene('ray', lay => drag(lay, 'ray', [30, P(0.3)], [60, P(0.5)]));
+  {
+    const priceAt = i => P(0.3) + (P(0.5) - P(0.3)) * (i - 30) / 30;
+    const Pt = i => [s2.lay.xFor(i), s2.lay.yFor(priceAt(i))];      // the exact line the renderer was asked for
+    const a = Pt(30), b = Pt(60), z = Pt(N - 0.5);
+    const solid = walk(s2.ink, a[0], a[1], b[0], b[1], 1.8);
+    const traded = dashStats(s2.ink, a[0] + 2, a[1], b[0] - 2, b[1]);
+    const ghost = dashStats(s2.ink, b[0] + 3, b[1], z[0] - 3, z[1]);
+    check('a ray is solid between its anchors', solid.pct > 0.98 && traded.gaps === 0,
+      solid.hit + '/' + solid.steps + ' samples · ' + traded.gaps + ' bare columns inside the traded span');
+    check('and dashed forward to the last bar, so the untraded part reads as a guess',
+      ghost.gaps >= 3 && ghost.pct > 0.45 && ghost.pct < 0.95 && has(s2.ink, z[0] - 4, z[1], 2.5),
+      U.round(ghost.pct * 100, 1) + '% inked in ' + ghost.gaps + ' dashes, widest gap ' + ghost.widest +
+      'px · last dash reaches x=' + U.round(z[0], 1));
+    const behind = s2.ink.pts.filter(p => p.x < s2.lay.xFor(30) - 6);
+    check('a ray never runs behind its own origin', behind.length === 0, behind.length + ' pixels left of the origin');
+  }
+
+  /* ---------------------------------------------------------------- 3. a price level spans the tape */
+  const LV = P(0.6);
+  const s3 = scene('hline', lay => drag(lay, 'hline', [40, LV], [40, LV]));
+  {
+    const y = s3.lay.yFor(LV);
+    const c = covers(s3.ink, y, s3.lay.padL + 2, s3.lay.padL + s3.lay.plotW - 2);
+    check('a price level runs the full width of the plot at its own price', c > 0.98,
+      U.round(c * 100, 1) + '% of columns inked at y=' + U.round(y, 1));
+    check('the level prints its price where the cursor can read it',
+      s3.ink.pts.some(p => p.x > s3.lay.padL + 4 && p.x < s3.lay.padL + 80 && p.y > y - 16 && p.y < y - 1),
+      'label ink sought above the left end of the line');
+  }
+
+  /* ---------------------------------------------------------------- 4. a time line and the price-pane clip */
+  const s4 = scene('vline', lay => drag(lay, 'vline', [44, P(0.5)], [44, P(0.5)]));
+  {
+    const x = Math.round(s4.lay.xFor(44)) + 0.5;
+    const rows = [];
+    for (let y = Math.ceil(s4.lay.priceTop); y <= s4.lay.priceBot; y += 4) if (has(s4.ink, x, y, 2.5)) rows.push(y);
+    check('a time line stands on its own bar and spans the price pane', rows.length > 40,
+      rows.length + ' sampled rows inked from y=' + rows[0] + ' to ' + rows[rows.length - 1]);
+    const below = s4.ink.pts.filter(p => p.y > s4.lay.priceBot + 2);
+    check('no drawing bleeds into the volume pane', below.length === 0,
+      below.length + ' pixels below priceBot=' + U.round(s4.lay.priceBot, 1) + ' (canvas height ' + s4.lay.h + ')');
+    check('the date label is painted beside the line, inside the plot',
+      s4.ink.pts.some(p => p.y < s4.lay.priceTop + 14 && p.x > x && p.x < x + 90), 'label ink sought top-right of the line');
+  }
+
+  /* ---------------------------------------------------------------- 5. Fibonacci grid and zone */
+  const F0 = [12, P(0.2)], F1 = [92, P(0.85)];
+  const s5 = scene('fib', lay => drag(lay, 'fib', F0, F1));
+  {
+    const span = F1[1] - F0[1];
+    const want = [[0, '0'], [0.236, '23.6'], [0.382, '38.2'], [0.5, '50'], [0.618, '61.8'], [0.786, '78.6'], [1, '100']];
+    const missing = want.filter(L => {
+      const price = F1[1] - span * L[0];
+      return covers(s5.ink, s5.lay.yFor(price), s5.lay.xFor(F0[0]) + 4, s5.lay.xFor(F1[0]) - 4) < 0.9;
+    });
+    check('all seven retracement levels paint a line across the swing', missing.length === 0,
+      'missing ' + missing.map(L => L[1] + '%').join(',') + ' · swing ' + U.round(F0[1], 2) + '→' + U.round(F1[1], 2));
+    const zoneMid = s5.lay.yFor(F1[1] - span * 0.5);
+    const zoneInk = s5.ink.pts.filter(p => Math.abs(p.x - s5.lay.xFor(52)) <= 1.2 && Math.abs(p.y - zoneMid) <= 1.2);
+    check('the 38.2–61.8 zone is tinted, not just bracketed', zoneInk.some(p => colDist(p, GOLD) < 150),
+      'centre ink ' + (zoneInk[0] ? zoneInk[0].rgb.join(',') : 'none'));
+    const smear = s5.ink.pts.filter(p => p.x > s5.lay.xFor(F1[0]) + 95);
+    check('the grid stops at the swing instead of smearing the rest of the tape', smear.length === 0,
+      smear.length + ' pixels beyond the labels at the swing end');
+  }
+
+  /* ---------------------------------------------------------------- 6. a filled box tints its interior */
+  const s6 = scene('rectfill', lay => {
+    D.applyStyle({ fill: true, col: '#26b376' });
+    drag(lay, 'rect', [25, P(0.3)], [70, P(0.6)]);
+  });
+  {
+    const mid = [(s6.lay.xFor(25) + s6.lay.xFor(70)) / 2, (s6.lay.yFor(P(0.3)) + s6.lay.yFor(P(0.6))) / 2];
+    check('a rectangle with Fill on tints the consolidation, not only its frame', countAt(s6.ink, mid[0], mid[1], 3) > 0,
+      'interior ink ' + countAt(s6.ink, mid[0], mid[1], 3));
+    check('the frame is still drawn at the drag edges', countAt(s6.ink, s6.lay.xFor(25), mid[1], 2) > 0,
+      'edge ink sought at x=' + U.round(s6.lay.xFor(25), 1));
+    D.applyStyle({ fill: false, col: BLUE_HEX });
+  }
+
+  /* ---------------------------------------------------------------- 7. a note paints its words */
+  const s7 = scene('note', () => {
+    D.importJson(JSON.stringify({ items: [{ kind: 'text', pts: [[35, P(0.55)]], text: 'results 14 Feb' }] }));
+  });
+  {
+    const x = s7.lay.xFor(35), y = s7.lay.yFor(P(0.55));
+    const glyphs = s7.ink.pts.filter(p => p.x > x - 2 && p.x < x + 92 && Math.abs(p.y - y) < 9);
+    check('a saved note redraws its own words at its anchor', glyphs.length > 20, glyphs.length + ' ink pixels in the label box');
+  }
+
+  /* ---------------------------------------------------------------- 8. the magnet sticks to the traded extreme */
+  const s8 = scene('magnet', lay => {
+    D.setSnap(true);
+    const b = bars[66];
+    D.setTool('hline');
+    D.pointer('down', lay.xFor(66) + 1, lay.yFor(b.h) + 3, {});      // cursor a hair off the bar high
+    D.pointer('up', lay.xFor(66) + 1, lay.yFor(b.h) + 3, {});
+    D.setSnap(false);
+    D.select(null);
+  });
+  {
+    const b = bars[66];
+    const c = covers(s8.ink, s8.lay.yFor(b.h), s8.lay.xFor(20), s8.lay.xFor(100));
+    check('a click beside a bar high pins the level to the exact price that tape traded', c > 0.98 && D.list().length === 1,
+      'level ' + U.round(b.h, 2) + ' inked on ' + U.round(c * 100, 1) + '% of columns · anchor=' +
+      JSON.stringify(D.list()[0] ? D.list()[0].pts : []));
+  }
+
+  /* ---------------------------------------------------------------- 9. a draft is visible before release */
+  D.load('DRAWPROOF-draft', '1d');
+  const lay9 = frame(D.layer());
+  D.setTool('channel');
+  D.pointer('down', lay9.xFor(18), lay9.yFor(P(0.35)), {});
+  D.pointer('move', lay9.xFor(58), lay9.yFor(P(0.6)), {});
+  {
+    frame(D.layer());
+    const ink9 = paintDiff();
+    const w = walk(ink9, lay9.xFor(18), lay9.yFor(P(0.35)), lay9.xFor(58), lay9.yFor(P(0.6)), 2);
+    check('the line follows the cursor before the button is released, so the anchor can be judged', w.pct > 0.9,
+      w.hit + '/' + w.steps + ' samples inked while drafting · ' + ink9.pts.length + ' ink pixels total');
+    D.pointer('up', lay9.xFor(58), lay9.yFor(P(0.6)), {});
+  }
+
+  /* ---------------------------------------------------------------- 10. anchors survive a resize */
+  const wide = scene('resize', lay => drag(lay, 'segment', [20, P(0.3)], [80, P(0.7)]));
+  {
+    const oldX = wide.lay.xFor(80);
+    canvas.style.width = '820px';
+    const lay10 = frame(D.layer());
+    const ink10 = paintDiff();
+    const w = walk(ink10, lay10.xFor(20), lay10.yFor(P(0.3)), lay10.xFor(80), lay10.yFor(P(0.7)), 2);
+    check('the same book, painted on a canvas half as wide, still joins the same two bars', w.pct > 0.97,
+      w.hit + '/' + w.steps + ' samples on the new line · plot width ' + U.round(lay10.plotW, 0) + 'px was ' + U.round(wide.lay.plotW, 0));
+    const stale = ink10.pts.filter(p => Math.abs(p.x - oldX) <= 2);
+    check('and no ink is left behind at the old pixel position', stale.length === 0,
+      stale.length + ' stray pixels at the former right anchor x=' + U.round(oldX, 1));
+    canvas.style.width = '1600px';
+    frame(D.layer());
+  }
+
+  /* ---------------------------------------------------------------- 11. hide all takes the ink off */
+  scene('hidden', lay => drag(lay, 'segment', [20, P(0.35)], [70, P(0.65)]));
+  {
+    D.setHiddenAll(true);
+    frame(D.layer());
+    const off = snap();
+    frame(null);
+    const bare = snap();
+    let left = 0;
+    for (let i = 0; i < off.length; i += 4) {
+      if (Math.abs(off[i] - bare[i]) + Math.abs(off[i + 1] - bare[i + 1]) + Math.abs(off[i + 2] - bare[i + 2]) > 8) left++;
+    }
+    check('Hide all lifts every drawing off the tape without deleting the book',
+      left === 0 && D.list().length === 1, 'residual ink=' + left + ' · shapes kept=' + D.list().length);
+    D.setHiddenAll(false);
+  }
+
+  /* ---------------------------------------------------------------- 12. several tools on one tape */
+  const s12 = scene('mixed', lay => {
+    drag(lay, 'segment', [15, P(0.2)], [55, P(0.45)]);
+    drag(lay, 'fib', [60, P(0.3)], [110, P(0.9)]);
+    drag(lay, 'pitchfork', [20, P(0.5)], [70, P(0.8)], [[[45, P(0.75)], [45, P(0.75)]]]);
+  });
+  {
+    const items = D.list();
+    check('a tape can hold several tools at once and the book counts them all',
+      items.length === 3 && items.map(i => i.kind).join() === 'segment,fib,pitchfork',
+      JSON.stringify(items.map(i => i.kind + ':' + i.pts.length)));
+    check('the three-click fork kept three anchors after its second release', items[2] && items[2].pts.length === 3,
+      JSON.stringify(items[2] ? items[2].pts : []));
+    const seg = walk(s12.ink, s12.lay.xFor(15), s12.lay.yFor(P(0.2)), s12.lay.xFor(55), s12.lay.yFor(P(0.45)), 2);
+    check('all three shapes paint together — the trendline is still inked under them', seg.pct > 0.97, seg.hit + '/' + seg.steps);
+  }
+
+  const bad = results.filter(r => !r.ok).length;
+  const tally = document.getElementById('tally');
+  tally.className = bad ? 'bad' : 'ok';
+  tally.textContent = bad ? bad + ' FAILED of ' + results.length : results.length + ' checks passed · 0 failed' +
+    ' (' + clock.frames + ' diffs, ' + clock.pixels + ' ink pixels counted)';
+  document.getElementById('log').innerHTML = results.map(r =>
+    '<li class="' + (r.ok ? 'pass' : 'fail') + '">' + (r.ok ? 'PASS' : 'FAIL') + '  ' + U.escapeHtml(r.name) +
+    '\n        ' + U.escapeHtml(String(r.detail)) + '</li>').join('');
+  document.body.dataset.drawProof = JSON.stringify({ pass: results.length - bad, fail: bad,
+    failed: results.filter(r => !r.ok).map(r => r.name) });
+  sweepProofBooks();
+  Object.keys(SHARED).forEach(k => { if (SHARED[k] === null) localStorage.removeItem(k); else localStorage.setItem(k, SHARED[k]); });
+})();
+</script>
+</body>
+</html>

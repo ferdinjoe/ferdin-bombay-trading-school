@@ -175,9 +175,36 @@ SD.U = (function () {
     return cols.join(',') + '\n' + rows.map(r => cols.map(c => esc(r[c])).join(',')).join('\n');
   }
 
+  /* A glyph button keeps its name in the DOM inside a visually hidden `.ic-txt` span and its shape in
+     a `.dt-ic` slot. That means changing one of them means rewriting the child: assigning textContent
+     to the button itself would delete the <svg> along with the label, and assigning innerHTML would
+     delete the words a screen reader and the hover tip depend on. */
+  function setBtnLabel(el, txt) {
+    if (!el) return;
+    const s = el.querySelector('.ic-txt');
+    if (s) { s.textContent = txt; return; }
+    /* A glyph-only button (the replay transport) carries its words in the accessible name instead.
+       Assigning textContent to one of these would delete the <svg> along with the label, and the
+       square would then hold a word too wide for it — so the state goes where a reader looks for it. */
+    if (el.querySelector('svg')) { el.setAttribute('aria-label', txt); return; }
+    el.textContent = txt;
+  }
+
+  /* An unknown name is refused rather than drawn as a dot: a wrong glyph is a lie, an absent one is
+     only a plain box that still carries its words. The caller may hand either the button that owns a
+     slot or the slot itself — the chart-type lead is a slot, every tool button is a box. */
+  function swapIc(el, name) {
+    if (!el || !SD.Icons || !SD.Icons.has(name)) return;
+    const i = (el.classList && el.classList.contains('dt-ic')) ? el : el.querySelector('.dt-ic');
+    if (!i) return;
+    i.setAttribute('data-ic', name);
+    i.innerHTML = SD.Icons.svg(name);
+  }
+
   return {
     $, $$, on, round, priceDecimals, fmtPrice, fmtNum, fmtVolume, fmtPct,
     tzOffsetMinutes, inZone, fmtBarTime, fmtClock, dayKey, isoDate,
-    clamp, median, escapeHtml, store, toast, download, toCsv
+    clamp, median, escapeHtml, store, toast, download, toCsv,
+    setBtnLabel, swapIc
   };
 })();

@@ -24,18 +24,34 @@
     <div id="symbolHint" class="symbol-hint" hidden></div>
   </form>
 
-  <div class="quote-strip" id="quoteStrip">
-    <div class="qs-cell"><span class="qs-k">Instrument</span><span class="qs-v" id="qsName">—</span></div>
-    <div class="qs-cell qs-last"><span class="qs-k">Last <span class="qs-dot" id="qsDot" title="Price tick is live"></span></span><span class="qs-v" id="qsLast">—</span></div>
-    <div class="qs-cell"><span class="qs-k">Chg</span><span class="qs-v" id="qsChg">—</span></div>
-    <div class="qs-cell"><span class="qs-k">Session</span><span class="qs-v" id="qsSession">—</span></div>
-    <div class="qs-cell"><span class="qs-k">RVOL</span><span class="qs-v" id="qsRvol">—</span></div>
+  <!-- One line under the controls: the tape's own status at the left, the quote strip at the right.
+     This pair used to be two separate header cells, and a grid sizes an auto column to the *max-content*
+     of anything spanning it — the 449px chip and the 980px strip inflated the brand and tabs columns
+     until the ticker box was pinned at its 180px minimum. Spanning both, they share one row instead. -->
+  <div class="hdr-line">
+    <span class="tape-chip" id="tapeChip" title="The tape this desk is reading, the relay that answered and how fresh it is">
+      <span id="statusText">Idle.</span>
+      <span class="sep"></span>
+      <span id="feedText">feed: —</span>
+      <span class="sep"></span>
+      <span id="updatedText">—</span>
+    </span>
+    <div class="quote-strip" id="quoteStrip">
+      <div class="qs-cell"><span class="qs-k">Instrument</span><span class="qs-v" id="qsName">—</span></div>
+      <div class="qs-cell qs-last"><span class="qs-k">Last <span class="qs-dot" id="qsDot" title="Price tick is live"></span></span><span class="qs-v" id="qsLast">—</span></div>
+      <div class="qs-cell"><span class="qs-k">Chg</span><span class="qs-v" id="qsChg">—</span></div>
+      <div class="qs-cell"><span class="qs-k">Session</span><span class="qs-v" id="qsSession">—</span></div>
+      <div class="qs-cell"><span class="qs-k">RVOL</span><span class="qs-v" id="qsRvol">—</span></div>
+    </div>
   </div>
 
   <div class="view-tabs" id="viewTabs" role="tablist" aria-label="View">
     <button class="vt-btn is-on" data-view="desk" role="tab" aria-selected="true">Desk</button>
     <button class="vt-btn" data-view="watch" role="tab" aria-selected="false">Watchlist<span class="vt-count" id="watchTabCount">0</span></button>
     <button class="vt-btn" data-view="scan" role="tab" aria-selected="false">Scan<span class="vt-count" id="scanTabCount">0</span></button>
+    <button class="vt-btn" data-view="screen" role="tab" aria-selected="false">Screen<span class="vt-count" id="screenTabCount">0</span></button>
+    <button class="vt-btn" data-view="holdings" role="tab" aria-selected="false">Holdings<span class="vt-count" id="holdingsTabCount">0</span></button>
+    <button class="vt-btn" data-view="trends" role="tab" aria-selected="false">Trends<span class="vt-count" id="trendsTabCount">0</span></button>
     <button class="vt-btn" data-view="books" role="tab" aria-selected="false">Books<span class="vt-count" id="booksTabCount">0</span></button>
   </div>
 
@@ -81,21 +97,43 @@
     </div>
   </div>
   <div class="tl-group tl-custom">
-    <span class="tl-label">Custom window</span>
-    <div class="tl-custom-row">
-      <input id="customFrom" type="date" aria-label="From date">
-      <span class="tl-dash">→</span>
-      <input id="customTo" type="date" aria-label="To date">
-      <select id="customInterval" aria-label="Custom bar interval">
-        <option value="5m">5 min</option>
-        <option value="15m">15 min</option>
-        <option value="60m">60 min</option>
-        <option value="1d" selected>1 day</option>
-        <option value="1wk">1 week</option>
-        <option value="1mo">1 month</option>
-      </select>
-      <button id="customGo" class="chip chip-go" type="button">Apply</button>
-      <button id="liveGo" class="chip chip-live" type="button">Back to live</button>
+    <span class="tl-label">Session window<small>blank end = that day alone</small><small id="winReach" title="How far back this feed stores candles at the interval chosen. A date older than this is refused before it is asked for.">hourly candles reach back to —</small></span>
+    <div class="tl-win">
+      <!-- Hourly candles over a chosen day, or a run of continuous days. Each preset is one click and
+           loads 60m bars straight away; the row under it is the same window typed by hand. -->
+      <div class="tl-custom-row" id="tlPresets" role="group" aria-label="Quick hourly session windows">
+        <button class="chip chip-preset" data-preset="today" type="button" title="Today's hourly candles — on a Saturday or Sunday this loads Friday's session and says so">Today 1h</button>
+        <button class="chip chip-preset" data-preset="yesterday" type="button" title="Yesterday's hourly candles — steps back over a weekend">Yest 1h</button>
+        <button class="chip chip-preset" data-preset="3d" type="button" title="Hourly candles for the last 3 calendar days, ending today">3d 1h</button>
+        <button class="chip chip-preset" data-preset="5d" type="button" title="Hourly candles for the last 5 calendar days, ending today">5d 1h</button>
+        <button class="chip chip-preset" data-preset="10d" type="button" title="Hourly candles for the last 10 calendar days, ending today">10d 1h</button>
+      </div>
+      <div class="tl-custom-row">
+        <input id="customFrom" type="date" aria-label="First day of the window" title="First day of the window">
+        <span class="tl-dash">→</span>
+        <input id="customTo" type="date" aria-label="Last day of the window — leave blank for that single day" title="Last day of the run. Blank means the start day alone.">
+        <select id="customInterval" aria-label="Bar interval" title="Candle interval inside the window">
+          <option value="5m">5 min</option>
+          <option value="15m">15 min</option>
+          <option value="30m">30 min</option>
+          <option value="60m" selected>1 hour</option>
+          <option value="1d">1 day</option>
+          <option value="1wk">1 week</option>
+          <option value="1mo">1 month</option>
+        </select>
+        <label class="tl-lead" title="Extra bars fetched before the first day of the window. The swing, doji and hammer labels need a trend behind the first candle, so a single day on its own reads as no structure.">
+          <span class="tl-lead-k">Context</span>
+          <select id="customLead" aria-label="Days fetched before the window" class="tl-lead-sel">
+            <option value="0">none</option>
+            <option value="1">+1 day</option>
+            <option value="3" selected>+3 days</option>
+            <option value="5">+5 days</option>
+            <option value="10">+10 days</option>
+          </select>
+        </label>
+        <button id="customGo" class="chip chip-go" type="button" title="Load candles for these days">Apply</button>
+        <button id="liveGo" class="chip chip-live" type="button" title="Give up the window and resume the live tape">Back to live</button>
+      </div>
     </div>
   </div>
 </nav>
@@ -103,7 +141,7 @@
 <main class="workspace">
   <section class="chart-col">
     <div class="chart-toolbar">
-      <label class="watch-fld tb-fld"><span>Type</span>
+      <label class="watch-fld tb-fld ic-lead"><i class="dt-ic" id="chartTypeIc" data-ic="candles"></i><span>Type</span>
         <select id="chartType" aria-label="Chart type">
           <option value="candles" selected>Candles</option>
           <option value="hollow">Hollow candles</option>
@@ -113,36 +151,82 @@
           <option value="line">Line</option>
           <option value="both">Candles + line</option>
         </select></label>
-      <div class="toggles">
-        <label class="tgl"><input type="checkbox" id="tglVolume" checked><span>Volume</span></label>
-        <label class="tgl"><input type="checkbox" id="tglStructure" checked><span>Structure labels</span></label>
-        <label class="tgl"><input type="checkbox" id="tglLevels" checked><span>Swing levels</span></label>
-        <label class="tgl"><input type="checkbox" id="tglTrend" checked><span>Trendlines</span></label>
-        <label class="tgl"><input type="checkbox" id="tglFib"><span>Fib retracement</span></label>
-        <label class="tgl"><input type="checkbox" id="tglLog"><span>Log scale</span></label>
-        <label class="tgl"><input type="checkbox" id="tglCloseWeight" checked><span>Close-weighted pivots</span></label>
+      <!-- One glyph per overlay, each carrying its own name in the DOM and on hover. The nine words
+           these replaced wrapped the toolbar onto four rows at a laptop width and pushed the chart
+           below the fold; the shapes are the overlays (a bar is volume, a cross is a doji), so they
+           read faster than the list did, and the tooltip still spells them out. -->
+      <div class="toggles" id="chartToggles" role="group" aria-label="Chart overlays">
+        <label class="ic-btn" data-name="Volume bars" title="Volume histogram under the price pane"><input type="checkbox" id="tglVolume" checked><i class="dt-ic" data-ic="volume"></i><span class="ic-txt">Volume</span></label>
+        <label class="ic-btn" data-name="Structure labels" title="HH / HL / LH / LL printed on each confirmed swing"><input type="checkbox" id="tglStructure" checked><i class="dt-ic" data-ic="structure"></i><span class="ic-txt">Structure labels</span></label>
+        <label class="ic-btn" data-name="Doji markers" title="Diamond on every doji bar, with its level rails while still armed"><input type="checkbox" id="tglDoji" checked><i class="dt-ic" data-ic="doji"></i><span class="ic-txt">Doji markers</span></label>
+        <label class="ic-btn" data-name="Hammer markers" title="Marker on every long-shadow bar, named by the trend it sat in"><input type="checkbox" id="tglHammer" checked><i class="dt-ic" data-ic="hammer"></i><span class="ic-txt">Hammer markers</span></label>
+        <label class="ic-btn" data-name="Swing levels" title="Horizontal price lines at the confirmed swings"><input type="checkbox" id="tglLevels" checked><i class="dt-ic" data-ic="levels"></i><span class="ic-txt">Swing levels</span></label>
+        <label class="ic-btn" data-name="Trendlines" title="The engine's own trendlines through the swings it confirmed"><input type="checkbox" id="tglTrend" checked><i class="dt-ic" data-ic="trend"></i><span class="ic-txt">Trendlines</span></label>
+        <label class="ic-btn" data-name="Fib retracement" title="Fib grid across the current swing"><input type="checkbox" id="tglFib"><i class="dt-ic" data-ic="fib"></i><span class="ic-txt">Fib retracement</span></label>
+        <label class="ic-btn" data-name="Log scale" title="Price axis on a log scale — equal vertical steps are equal percentage moves"><input type="checkbox" id="tglLog"><i class="dt-ic" data-ic="log"></i><span class="ic-txt">Log scale</span></label>
+        <label class="ic-btn" data-name="Close-weighted pivots" title="A swing needs its close behind it, not just a wick that touched a price"><input type="checkbox" id="tglCloseWeight" checked><i class="dt-ic" data-ic="close"></i><span class="ic-txt">Close-weighted pivots</span></label>
       </div>
       <div class="chart-meta">
         <span id="barCount">0 bars</span>
         <span id="spanLabel">—</span>
       </div>
       <div class="chart-actions">
-        <button id="pngExport" class="ghost-btn sm" type="button" title="Download this chart as a PNG">Snapshot PNG</button>
-        <button id="replayToggle" class="ghost-btn sm" type="button" title="Step through history bar by bar">Replay</button>
-        <span id="replayNav" class="replay-nav" hidden>
-          <button id="replayPrev" class="ghost-btn sm" type="button" aria-label="Previous bar">◀</button>
-          <span id="replayPos" class="mono">—</span>
-          <button id="replayNext" class="ghost-btn sm" type="button" aria-label="Next bar">▶</button>
-          <button id="replayExit" class="ghost-btn sm" type="button">Exit replay</button>
-        </span>
+        <button id="replayToggle" class="ic-act rp" type="button" title="Rewind the tape and step through it bar by bar — starts at the bar you last pointed at"><i class="dt-ic" data-ic="replay"></i><span class="ic-txt">Replay</span></button>
+        <button id="pngExport" class="ic-act" type="button" title="Download this chart as a PNG"><i class="dt-ic" data-ic="camera"></i><span class="ic-txt">Snapshot PNG</span></button>
+      </div>
+      <div class="replay-bar" id="replayBar" hidden>
+        <span class="db-label">Replay</span>
+        <button id="replayBack" class="ic-btn xs" type="button" data-name="First bar" title="Jump to the first bar replay can start from"><i class="dt-ic" data-ic="first"></i></button>
+        <button id="replayPrev" class="ic-btn xs" type="button" aria-label="Previous bar" data-name="Back one bar" title="One bar back (Left arrow)"><i class="dt-ic" data-ic="prev"></i></button>
+        <button id="replayPlay" class="ic-btn xs rp-play" type="button" aria-label="Play or pause the replay" data-name="Play / pause" title="Play / pause (Space)"><i class="dt-ic" data-ic="play"></i></button>
+        <button id="replayNext" class="ic-btn xs" type="button" aria-label="Next bar" data-name="Forward one bar" title="One bar forward (Right arrow)"><i class="dt-ic" data-ic="next"></i></button>
+        <label class="rp-speed"><span class="db-label">Speed</span>
+          <select id="replaySpeed" class="draw-sel" aria-label="Replay speed" title="1× is one bar every 400 ms. A faster setting asks for that cadence; the tape then runs as fast as this machine can re-read the engine.">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option><option value="2">2×</option>
+            <option value="4">4×</option>
+          </select></label>
+        <input type="range" id="replaySeek" class="rp-seek" min="30" max="100" step="1" value="30" aria-label="Scrub through the tape">
+        <span id="replayPos" class="mono rp-pos">bar — / —</span>
+        <span id="replayTime" class="mono rp-time">—</span>
+        <button id="replayEnd" class="ic-btn xs" type="button" data-name="Last bar" title="Jump to the last bar on the tape"><i class="dt-ic" data-ic="last"></i></button>
+        <button id="replayExit" class="ghost-btn xs" type="button">Exit replay</button>
+      </div>
+      <div class="sim-bar" id="simBar" hidden>
+        <div class="sim-ctl">
+          <span class="db-label">Simulator</span>
+          <button id="simBuy" class="ghost-btn xs sim-buy" type="button" title="Buy at the close of the bar the replay cursor stands on (B)">Buy</button>
+          <button id="simSell" class="ghost-btn xs sim-sell" type="button" title="Sell short at that close (S)">Sell</button>
+          <label class="sim-fld"><span class="db-label">Qty</span>
+            <input id="simQty" class="sim-num" type="number" min="0.001" step="1" value="1" aria-label="Order quantity"></label>
+          <button id="simFlat" class="ghost-btn xs" type="button" title="Close the whole position at the current close">Flatten</button>
+          <label class="sim-fld"><span class="db-label">Stop</span>
+            <input id="simStop" class="sim-num" type="number" step="any" placeholder="price, or −4" aria-label="Stop loss" title="A price, or a negative distance from the entry — −4 means four units below the average."></label>
+          <label class="sim-fld"><span class="db-label">Target</span>
+            <input id="simTgt" class="sim-num" type="number" step="any" placeholder="price" aria-label="Target price"></label>
+          <button id="simLevels" class="ghost-btn xs" type="button" title="Arm the bracket on the open position">Set levels</button>
+          <button id="simSuggest" class="ghost-btn xs" type="button" title="Fill the boxes with a 1 ATR stop and a 2 ATR target, then arm them">1R · 2R</button>
+          <label class="sim-fld"><span class="db-label">Capital</span>
+            <input id="simCap" class="sim-num" type="number" min="0" step="1000" value="100000" aria-label="Starting capital" title="Only used as the baseline for equity and drawdown per cent — the desk never pretends this money exists."></label>
+          <label class="sim-fld"><span class="db-label">Fee bp</span>
+            <input id="simFee" class="sim-num" type="number" min="0" step="0.1" value="0" aria-label="Commission per side, in basis points of the trade value"
+              title="Charged on each side of every fill, so a round trip pays it twice. It moves Net, and R is quoted on Net."></label>
+          <button id="simUndo" class="ghost-btn xs" type="button" title="Step the book back one action">Undo</button>
+          <button id="simRedo" class="ghost-btn xs" type="button" title="Put the action back">Redo</button>
+          <button id="simReset" class="ghost-btn xs" type="button" title="Clear trades, position and equity curve — Undo brings them back">Reset</button>
+        </div>
+        <span id="simRead" class="mono sim-read muted">Flat · no position</span>
       </div>
       <div class="study-bar" id="studyBar"></div>
+      <div class="draw-bar" id="drawBar"></div>
+      <div class="draw-hint" id="drawHint"></div>
     </div>
 
     <div class="chart-wrap" id="chartWrap">
       <canvas id="chart" aria-label="Price chart"></canvas>
       <div id="chartOverlay" class="chart-overlay" hidden></div>
       <div id="tooltip" class="tooltip" hidden></div>
+      <input id="drawTextIn" class="draw-text" type="text" hidden maxlength="120" aria-label="Note text">
       <div id="chartLegend" class="chart-legend" hidden></div>
       <div id="loadingVeil" class="loading-veil" hidden>
         <div class="spinner"></div>
@@ -152,96 +236,199 @@
 
     <div class="axis-note" id="axisNote"></div>
 
-    <div class="tables">
-      <div class="table-card">
-        <div class="table-head">
-          <h3>Structure ladder <span class="muted">(last confirmed swings first)</span></h3>
-          <button class="ghost-btn sm" data-copy="swings" type="button">Copy</button>
+    <!-- The Desk used to paint the chart, six ledgers and eight side cards at once — a wall that hid
+         the answer behind the arithmetic. One strip of panels now switches both sides of that wall
+         together; the chart never moves, because every panel is a reading of it.
+         Every element keeps the id the modules bind to: only which group is visible changed. -->
+    <div class="desk-tabs" id="deskTabs" role="tablist" aria-label="Desk panel">
+      <button class="dt-btn is-on" type="button" role="tab" aria-selected="true" data-dp="read"><i class="dt-ic" data-ic="read"></i><span>Structure read</span><em class="dt-c" id="dpRead"></em></button>
+      <button class="dt-btn" type="button" role="tab" aria-selected="false" data-dp="patterns"><i class="dt-ic" data-ic="patterns"></i><span>Doji &amp; hammers</span><em class="dt-c" id="dpPatterns"></em></button>
+      <button class="dt-btn" type="button" role="tab" aria-selected="false" data-dp="trade"><i class="dt-ic" data-ic="replay"></i><span>Replay &amp; simulator</span><em class="dt-c" id="dpTrade"></em></button>
+      <button class="dt-btn" type="button" role="tab" aria-selected="false" data-dp="watch"><i class="dt-ic" data-ic="bell"></i><span>Alerts &amp; book</span><em class="dt-c" id="dpWatch"></em></button>
+      <button class="dt-btn" type="button" role="tab" aria-selected="false" data-dp="tools"><i class="dt-ic" data-ic="tools"></i><span>Drawings</span><em class="dt-c" id="dpTools"></em></button>
+    </div>
+
+    <div class="desk-panels" id="deskPanels">
+      <section class="dp is-on" data-dp="read" role="tabpanel">
+        <div class="verdict-card" id="verdictCard">
+          <div class="vc-top">
+            <span class="vc-kicker">Structure verdict</span>
+            <span class="vc-score" id="vcScore">—</span>
+          </div>
+          <h2 class="vc-title" id="vcTitle">Awaiting data</h2>
+          <p class="vc-sub" id="vcSub">Load a ticker to read swing structure.</p>
+          <div class="vc-grid">
+            <div><span>Resistance</span><strong id="vcHighs">—</strong></div>
+            <div><span>Support</span><strong id="vcLows">—</strong></div>
+            <div><span>Bars in leg</span><strong id="vcRun">—</strong></div>
+            <div><span>Close bias</span><strong id="vcBias">—</strong></div>
+          </div>
+          <div class="vc-plan" id="vcPlan" hidden></div>
         </div>
-        <div class="table-scroll"><table id="swingTable"><thead></thead><tbody></tbody></table></div>
-      </div>
-      <div class="table-card">
-        <div class="table-head">
-          <h3>Event log <span class="muted">(breakouts / breakdowns / failures)</span></h3>
+
+        <div class="card">
+          <h3 class="card-title">Signals <span class="tag tag-ok" id="signalCount">0</span></h3>
+          <div id="signalList" class="stack-list"><p class="muted">No confirmed signals.</p></div>
+        </div>
+
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Structure ladder <span class="muted">(last confirmed swings first)</span></h3>
+            <button class="ghost-btn sm" data-copy="swings" type="button">Copy</button>
+          </div>
+          <div class="table-scroll"><table id="swingTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Event log <span class="muted">(breakouts / breakdowns / failures)</span></h3>
+            <div class="btn-row">
+              <button class="ghost-btn sm" data-export="events-csv" type="button">CSV</button>
+              <button class="ghost-btn sm" data-export="snapshot-json" type="button">JSON</button>
+            </div>
+          </div>
+          <div class="table-scroll"><table id="eventTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <section class="dp" data-dp="patterns" role="tabpanel">
+        <div class="card" id="dojiCard">
+          <h3 class="card-title">Doji levels <span class="tag tag-flat" id="dojiCount">0</span></h3>
+          <div id="dojiList" class="stack-list"><p class="muted">No doji on this tape.</p></div>
+          <p class="card-foot">A doji is a bar whose body is a rounding error against its own range — indecision,
+            not a signal. The three numbers are its extremes plus the engine's break margin, and the stop comes from
+            the doji or the nearest confirmed swing. A level only becomes tradeable when a later bar closes beyond
+            it with volume.</p>
+        </div>
+
+        <div class="card" id="hammerCard">
+          <h3 class="card-title">Hammer reversals <span class="tag tag-flat" id="hammerCount">0</span></h3>
+          <div id="hammerList" class="stack-list"><p class="muted">No hammer print on this tape.</p></div>
+          <p class="card-foot">One shape, two shadow directions: the <b>trend the bar sat in</b> decides the name —
+            a lower shadow after a decline is a <b>hammer</b>, the same bar after a rise is a <b>hanging man</b>;
+            an upper shadow is an <b>inverted hammer</b> in a decline and a <b>shooting star</b> in a rise.
+            The numbers are the bar's extremes plus the break margin. "Reversed" means a later bar closed beyond the
+            level with volume; a print that resolved the other way is called a failure, not dropped.</p>
+        </div>
+
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Doji levels <span class="muted">(indecision bars, labelled with the trend that owned them)</span></h3>
+            <div class="btn-row">
+              <button class="ghost-btn sm" data-export="doji-csv" type="button">CSV</button>
+              <button class="ghost-btn sm" data-copy="dojis" type="button">Copy</button>
+            </div>
+          </div>
+          <div class="table-scroll"><table id="dojiTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Hammer prints <span class="muted">(long-shadow bars, named by the trend they tried to reverse)</span></h3>
+            <div class="btn-row">
+              <button class="ghost-btn sm" data-export="hammer-csv" type="button">CSV</button>
+              <button class="ghost-btn sm" data-copy="hammers" type="button">Copy</button>
+            </div>
+          </div>
+          <div class="table-scroll"><table id="hammerTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <section class="dp" data-dp="trade" role="tabpanel">
+        <div class="card">
+          <h3 class="card-title">Bar replay <span class="tag tag-flat" id="dpReplayState">off</span></h3>
+          <p class="card-foot">Replay cuts the tape at a chosen bar and draws only what the engine could have
+            known at that moment — swings, signals, doji and hammer levels, indicators and the volume that had
+            printed. Step with the arrow keys, play at up to 4×, or scrub. The simulator books trades at the
+            close of the bar the cursor stands on, so the ledger below is a record of a decision made without
+            the right-hand side of the chart.</p>
           <div class="btn-row">
-            <button class="ghost-btn sm" data-export="events-csv" type="button">CSV</button>
-            <button class="ghost-btn sm" data-export="snapshot-json" type="button">JSON</button>
+            <button id="dpReplayGo" class="ghost-btn sm" type="button" title="Rewind the tape and step through it bar by bar">Start replay</button>
+            <button id="dpReplayExit" class="ghost-btn sm" type="button" title="Return to the live tape">Back to live</button>
           </div>
         </div>
-        <div class="table-scroll"><table id="eventTable"><thead></thead><tbody></tbody></table></div>
-      </div>
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Simulator book <span class="muted" id="simCount">0</span> <span class="muted">(saved with this symbol and interval)</span></h3>
+            <div class="btn-row">
+              <button class="ghost-btn sm" data-export="sim-csv" type="button">CSV</button>
+              <button class="ghost-btn sm" data-export="sim-json" type="button">JSON</button>
+              <button class="ghost-btn sm" data-copy="trades" type="button">Copy</button>
+            </div>
+          </div>
+          <div class="sim-stats mono" id="simStats">Replay a tape and the ledger fills in as trades close.</div>
+          <div class="table-scroll"><table id="simTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <section class="dp" data-dp="watch" role="tabpanel">
+        <div class="card" id="alertsCard">
+          <h3 class="card-title">Alerts <span class="tag tag-flat" id="alertCount">0</span>
+            <button class="ghost-btn sm" id="alertClear" type="button" title="Remove alerts that already fired">Clear fired</button>
+          </h3>
+          <div class="alert-add">
+            <select id="alertOp" aria-label="Alert type">
+              <option value="above">Cross above</option>
+              <option value="below">Cross below</option>
+              <option value="breakout">Confirmed breakout</option>
+              <option value="breakdown">Confirmed breakdown</option>
+            </select>
+            <input id="alertPrice" type="number" step="any" inputmode="decimal" placeholder="price" aria-label="Alert price">
+            <button id="alertAdd" class="ghost-btn sm" type="button">Arm</button>
+          </div>
+          <div id="alertList" class="stack-list alert-list"><p class="muted">No alerts armed.</p></div>
+          <label class="tgl alert-notify"><input type="checkbox" id="alertNotify"><span>Also raise a desktop notification</span></label>
+          <p class="card-foot">Alerts fire only while this tab is open and polling — the free relays have no server to watch a level for you. Structure alerts wait for the engine's volume-confirmed break, not the first touch of a price.</p>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Unconfirmed / not tradeable <span class="tag tag-warn" id="watchCount">0</span></h3>
+          <div id="watchList" class="stack-list"><p class="muted">Nothing pending.</p></div>
+          <p class="card-foot">A level break without volume or close acceptance is an observation, not a signal.</p>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Levels &amp; readouts</h3>
+          <table class="kv" id="levelTable"><tbody></tbody></table>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">Data quality</h3>
+          <ul class="notes" id="qualityNotes"><li class="muted">—</li></ul>
+        </div>
+
+        <details class="card card-disclose" id="manualCard">
+          <summary>Manual override — paste / load OHLCV</summary>
+          <p class="muted small">Use when the public feed is rate-limited or the venue isn't covered. Header order: <code>date,open,high,low,close,volume</code></p>
+          <textarea id="csvBox" rows="6" spellcheck="false" placeholder="2026-10-23,245.10,248.90,244.20,247.55,51234000"></textarea>
+          <div class="btn-row">
+            <button id="csvApply" class="ghost-btn" type="button">Use pasted data</button>
+            <input id="csvFile" type="file" accept=".csv,.txt" hidden>
+            <button id="csvFileBtn" class="ghost-btn" type="button">Load CSV file</button>
+            <button id="csvSample" class="ghost-btn" type="button">Demo series</button>
+          </div>
+        </details>
+      </section>
+
+      <section class="dp" data-dp="tools" role="tabpanel">
+        <div class="card">
+          <h3 class="card-title">Drawing tools</h3>
+          <p class="card-foot">The tools live in the strip directly under the chart — each glyph is the shape it
+            lays down, and hovering it gives the name and the keys it answers to. Drawings are saved with this
+            symbol and interval, hit-tested in price/time space, and survive a reload, a range change and a
+            replay step.</p>
+        </div>
+        <div class="table-card">
+          <div class="table-head">
+            <h3>Drawings <span class="muted" id="drawCount">0</span> <span class="muted">(saved with this symbol and interval)</span></h3>
+            <div class="btn-row">
+              <button class="ghost-btn sm" data-export="draw-csv" type="button">CSV</button>
+              <button class="ghost-btn sm" data-copy="drawings" type="button">Copy</button>
+            </div>
+          </div>
+          <div class="table-scroll"><table id="drawTable"><thead></thead><tbody></tbody></table></div>
+        </div>
+      </section>
     </div>
   </section>
-
-  <aside class="rail">
-    <div class="verdict-card" id="verdictCard">
-      <div class="vc-top">
-        <span class="vc-kicker">Structure verdict</span>
-        <span class="vc-score" id="vcScore">—</span>
-      </div>
-      <h2 class="vc-title" id="vcTitle">Awaiting data</h2>
-      <p class="vc-sub" id="vcSub">Load a ticker to read swing structure.</p>
-      <div class="vc-grid">
-        <div><span>Resistance</span><strong id="vcHighs">—</strong></div>
-        <div><span>Support</span><strong id="vcLows">—</strong></div>
-        <div><span>Bars in leg</span><strong id="vcRun">—</strong></div>
-        <div><span>Close bias</span><strong id="vcBias">—</strong></div>
-      </div>
-      <div class="vc-plan" id="vcPlan" hidden></div>
-    </div>
-
-    <div class="card">
-      <h3 class="card-title">Signals <span class="tag tag-ok" id="signalCount">0</span></h3>
-      <div id="signalList" class="stack-list"><p class="muted">No confirmed signals.</p></div>
-    </div>
-
-    <div class="card" id="alertsCard">
-      <h3 class="card-title">Alerts <span class="tag tag-flat" id="alertCount">0</span>
-        <button class="ghost-btn sm" id="alertClear" type="button" title="Remove alerts that already fired">Clear fired</button>
-      </h3>
-      <div class="alert-add">
-        <select id="alertOp" aria-label="Alert type">
-          <option value="above">Cross above</option>
-          <option value="below">Cross below</option>
-          <option value="breakout">Confirmed breakout</option>
-          <option value="breakdown">Confirmed breakdown</option>
-        </select>
-        <input id="alertPrice" type="number" step="any" inputmode="decimal" placeholder="price" aria-label="Alert price">
-        <button id="alertAdd" class="ghost-btn sm" type="button">Arm</button>
-      </div>
-      <div id="alertList" class="stack-list alert-list"><p class="muted">No alerts armed.</p></div>
-      <label class="tgl alert-notify"><input type="checkbox" id="alertNotify"><span>Also raise a desktop notification</span></label>
-      <p class="card-foot">Alerts fire only while this tab is open and polling — the free relays have no server to watch a level for you. Structure alerts wait for the engine's volume-confirmed break, not the first touch of a price.</p>
-    </div>
-
-    <div class="card">
-      <h3 class="card-title">Unconfirmed / not tradeable <span class="tag tag-warn" id="watchCount">0</span></h3>
-      <div id="watchList" class="stack-list"><p class="muted">Nothing pending.</p></div>
-      <p class="card-foot">A level break without volume or close acceptance is an observation, not a signal.</p>
-    </div>
-
-    <div class="card">
-      <h3 class="card-title">Levels &amp; readouts</h3>
-      <table class="kv" id="levelTable"><tbody></tbody></table>
-    </div>
-
-    <div class="card">
-      <h3 class="card-title">Data quality</h3>
-      <ul class="notes" id="qualityNotes"><li class="muted">—</li></ul>
-    </div>
-
-    <details class="card card-disclose" id="manualCard">
-      <summary>Manual override — paste / load OHLCV</summary>
-      <p class="muted small">Use when the public feed is rate-limited or the venue isn't covered. Header order: <code>date,open,high,low,close,volume</code></p>
-      <textarea id="csvBox" rows="6" spellcheck="false" placeholder="2026-10-23,245.10,248.90,244.20,247.55,51234000"></textarea>
-      <div class="btn-row">
-        <button id="csvApply" class="ghost-btn" type="button">Use pasted data</button>
-        <input id="csvFile" type="file" accept=".csv,.txt" hidden>
-        <button id="csvFileBtn" class="ghost-btn" type="button">Load CSV file</button>
-        <button id="csvSample" class="ghost-btn" type="button">Demo series</button>
-      </div>
-    </details>
-  </aside>
 </main>
 </div>
 
@@ -275,6 +462,7 @@
       </select></label>
     <button id="watchRefresh" class="ghost-btn" type="button">Refresh all</button>
     <label class="tgl"><input type="checkbox" id="watchAuto" checked><span>Auto-refresh</span></label>
+    <label class="tgl" title="Show only the names that are in your Holdings book. Nothing is deleted — untick it and the whole list is back."><input type="checkbox" id="watchHeld" checked><span>Holdings only</span></label>
     <button id="watchClear" class="ghost-btn" type="button">Clear list</button>
     <span class="watch-status" id="watchStatus">Idle.</span>
     </div>
@@ -320,6 +508,11 @@
       <span class="scan-status" id="scanStatus">Idle — nothing has been read yet.</span>
     </div>
     <div class="scan-ctl">
+      <label class="watch-fld" title="Rank only the names in your Holdings book. Names you do not hold are filtered out of this table — no watch list entry is deleted."><span>Scope</span>
+        <select id="scanScope" aria-label="Which names this table ranks">
+          <option value="HLD">My holdings only</option>
+          <option value="ALL">Every watched name</option>
+        </select></label>
       <label class="watch-fld"><span>List</span>
         <select id="scanMarket" aria-label="Filter by watch list">
           <option value="ALL">All three lists</option>
@@ -343,22 +536,53 @@
           <option value="macd-bull">MACD above signal</option>
           <option value="macd-bear">MACD below signal</option>
         </select></label>
+      <label class="watch-fld"><span>Doji</span>
+        <select id="scanDoji" aria-label="Filter by doji prints">
+          <option value="ALL">Any doji state</option>
+          <option value="any">Has a doji</option>
+          <option value="armed">Armed — level unset</option>
+          <option value="up">Uptrend doji</option>
+          <option value="down">Downtrend doji</option>
+          <option value="none">No doji</option>
+        </select></label>
+      <label class="watch-fld"><span>Hammer</span>
+        <select id="scanHammer" aria-label="Filter by hammer prints">
+          <option value="ALL">Any hammer state</option>
+          <option value="any">Has a print</option>
+          <option value="armed">Armed — level unset</option>
+          <option value="bull">Bullish (hammer / inverted hammer)</option>
+          <option value="bear">Bearish (shooting star / hanging man)</option>
+          <option value="reversed">Reversal confirmed</option>
+          <option value="failed">Failed print</option>
+          <option value="none">No print</option>
+        </select></label>
       <span class="scan-tally" id="scanTally">—</span>
       <span class="grow"></span>
       <span class="muted sc-mhint">Tap a row for its ledger</span>
-      <span class="muted scan-hint" id="scanHint">Score = structure 3 · trendline 2.5 · volume-confirmed break 2 · reward-risk 1.5 · flow 1. RSI and MACD are context and filters, never part of the score. A starred Hold means the evidence is missing, not that the tape is neutral — click any row for the full ledger.</span>
+      <!-- The score note is the tallest thing in this toolbar — it used to own 79px of a 162px bar and
+         the table got two fewer rows. Folded, its summary line still states every weight and names the
+         three things the body explains. -->
+      <details class="sc-help">
+        <summary class="hld-sum">Score weights: structure 3 · trend 2.5 · volume break 2 · R/R 1.5 · flow 1. Open for RSI and MACD's role, a starred Hold, the Holding column and the ≈ on a quoted cost.</summary>
+        <div class="sc-helpbody">
+      <span class="muted scan-hint" id="scanHint">Score = structure 3 · trendline 2.5 · volume-confirmed break 2 · reward-risk 1.5 · flow 1. RSI and MACD are context and filters, never part of the score. A starred Hold means the evidence is missing, not that the tape is neutral — click any row for the full ledger. The Holding column is your position on the Holdings tab: size, cost and P&amp;L at this desk’s own price, with ≈ on a cost that was read from the latest quote instead of typed in.</span>
+        </div>
+      </details>
     </div>
   </div>
 
   <div class="scan-scroll">
     <table class="scan-table">
-      <caption class="sc-cap">Every name on the US, India and Singapore lists, ranked by the same engine the Desk uses. <span class="muted" id="scanCount"></span></caption>
+      <caption class="sc-cap">Names from your watch lists and your Holdings book, ranked by the same engine the Desk uses; the Scope control above decides whether this table is your book or the whole watch list. <span class="muted" id="scanCount"></span></caption>
       <thead><tr id="scanHead">
         <th data-sk="sym" scope="col">Symbol</th>
+        <th data-sk="hold" scope="col" class="num">Holding · qty / cost / P&amp;L</th>
         <th data-sk="last" scope="col" class="num">Last</th>
         <th data-sk="chg" scope="col" class="num">Chg</th>
         <th data-sk="rvol" scope="col" class="num">RVOL</th>
         <th data-sk="trend" scope="col">Trend</th>
+        <th data-sk="doji" scope="col">Doji · buy / sell / stop</th>
+        <th data-sk="hammer" scope="col">Hammer · buy / sell / stop</th>
         <th data-sk="proj" scope="col" class="num">Projection</th>
         <th data-sk="score" scope="col">Score /10</th>
         <th data-sk="action" scope="col">Action</th>
@@ -369,11 +593,214 @@
   </div>
 </main>
 
+<main class="scan-view screen-view" id="screenView" hidden>
+  <div class="scr-rules">
+    <div class="scr-rules-head">
+      <h3 class="scr-h">Scan rules</h3>
+      <span class="scr-sub">one sentence per line · the verdict is the newest bar on the tape</span>
+      <span class="grow"></span>
+      <label class="watch-fld"><span>Match</span>
+        <select id="screenMatch" aria-label="How conditions combine">
+          <option value="all">ALL conditions</option>
+          <option value="any">ANY condition</option>
+        </select></label>
+      <label class="watch-fld"><span>Preset</span>
+        <select id="screenPreset" aria-label="Load a preset scan"></select></label>
+      <button id="screenAdd" class="ghost-btn" type="button">+ Condition</button>
+    </div>
+
+    <div class="scr-conds" id="screenConds"></div>
+
+    <textarea id="screenPaste" class="scr-paste" hidden spellcheck="false"
+      aria-label="Pasted symbol list" placeholder="Paste the names to scan — RELIANCE, HDFCBANK TCS INFY.ns …"></textarea>
+
+    <div class="scr-save">
+      <input id="screenScanName" class="sr-name" type="text" spellcheck="false" placeholder="Name this scan" aria-label="Name for the saved scan">
+      <button id="screenSave" class="ghost-btn" type="button">Save scan</button>
+      <select id="screenUseSaved" class="sr-saved" aria-label="Saved scans"></select>
+      <button id="screenDropSaved" class="ghost-btn" type="button" title="Delete the saved scan selected on the left">Delete</button>
+    </div>
+
+    <details class="scr-ref">
+      <summary>What a sentence can say — fields, functions, operators</summary>
+      <div id="screenRef"></div>
+    </details>
+  </div>
+
+  <div class="scan-bar">
+    <div class="scan-ctl">
+      <label class="watch-fld"><span>Universe</span>
+        <select id="screenUniverse" aria-label="Which names to scan">
+          <option value="holdings">My Holdings book</option>
+          <option value="watch-IN">India watch list</option>
+          <option value="watch-US">United States watch list</option>
+          <option value="watch-SG">Singapore watch list</option>
+          <option value="watch-ALL">All three watch lists</option>
+          <option value="nse">NSE listed equities (vendored seed)</option>
+          <option value="paste">Pasted list</option>
+        </select></label>
+      <label class="watch-fld"><span>Read up to</span>
+        <input id="screenCap" class="sr-cap" type="number" min="1" max="200" step="1" value="40" aria-label="Maximum names to read in one run"></label>
+      <label class="watch-fld"><span>Bars</span>
+        <select id="screenInterval" aria-label="Screen bar interval">
+          <option value="1m">1 min</option>
+          <option value="5m">5 min</option>
+          <option value="15m">15 min</option>
+          <option value="60m">60 min</option>
+          <option value="1d" selected>1 day</option>
+          <option value="1wk">1 week</option>
+          <option value="1mo">1 month</option>
+        </select></label>
+      <label class="watch-fld"><span>Window</span>
+        <select id="screenRange" aria-label="Screen bar window">
+          <option value="1d">1 day</option>
+          <option value="5d">5 days</option>
+          <option value="1mo">1 month</option>
+          <option value="3mo">3 months</option>
+          <option value="6mo" selected>6 months</option>
+          <option value="1y">1 year</option>
+          <option value="5y">5 years</option>
+        </select></label>
+      <label class="watch-fld"><span>Show</span>
+        <select id="screenShow" aria-label="Which rows to list">
+          <option value="pass">Passing (+ any that failed to read)</option>
+          <option value="all">Every name read</option>
+        </select></label>
+      <button id="screenRun" class="ghost-btn" type="button">Run scan</button>
+      <button id="screenAgain" class="ghost-btn" type="button" title="Ignore the cached tapes and re-request every name">Read again</button>
+      <button id="screenStop" class="ghost-btn" type="button" disabled>Stop</button>
+      <button id="screenExport" class="ghost-btn" type="button">Export CSV</button>
+      <span class="scan-tally" id="screenTally">—</span>
+      <span class="grow"></span>
+      <span class="scan-status" id="screenStatus">Idle — nothing has been read yet.</span>
+    </div>
+    <div class="scan-ctl">
+      <label class="tgl" title="Hide names you do not hold, whichever universe is picked. Nothing is deleted — untick it and every name is screenable again."><input type="checkbox" id="screenBook" checked><span>Holdings only</span></label>
+      <span class="muted sc-mhint">Tap a row for its evidence</span>
+      <details class="sc-help">
+        <summary class="hld-sum">Why a run covers only 1–200 names, what the cap does, the holding chip on a book name, and that these numbers are the same engine the Desk and Scan tabs use.</summary>
+        <div class="sc-helpbody">
+      <span class="muted scan-hint" id="screenHint">Chartink runs its scans over its own server-side database. This desk can only judge a name whose tape the free relays answer, so a universe is your Holdings book, a watch list, a pasted list, or an evenly-sampled slice of the vendored NSE listing — “Read up to” caps how many a run requests, two at a time. A name in your book wears a holding chip with its size, cost and P&amp;L. Every number here comes from the same engine the Desk and Scan tabs use.</span>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <div class="scan-scroll">
+    <table class="scan-table sr-table">
+      <caption class="sc-cap">Names that satisfy the rules above, ranked by the desk’s own structure score. <span class="muted" id="screenCount"></span></caption>
+      <thead><tr id="screenHead">
+        <th data-sk="sym" scope="col">Symbol</th>
+        <th data-sk="last" scope="col" class="num">Last</th>
+        <th data-sk="chg" scope="col" class="num">Chg</th>
+        <th data-sk="rvol" scope="col" class="num">RVOL</th>
+        <th data-sk="score" scope="col" class="num">Score /10</th>
+        <th data-sk="hits" scope="col" class="num">Passing</th>
+        <th data-sk="verdict" scope="col">Verdict</th>
+        <th data-sk="why" scope="col">Why</th>
+      </tr></thead>
+      <tbody id="screenBody"></tbody>
+    </table>
+  </div>
+</main>
+
+<main class="scan-view holdings-view" id="holdingsView" hidden>
+  <div class="hld-entry">
+    <div class="hld-form" id="hldForm">
+      <label class="watch-fld hld-grow"><span>Symbol</span>
+        <input id="hldSymbol" class="hld-in" placeholder="RELIANCE, AAPL, D05.SI, PTT.BK…" aria-label="Holding symbol" autocomplete="off" spellcheck="false"></label>
+      <label class="watch-fld"><span>Currency</span>
+        <select id="hldCur" aria-label="Position currency"></select></label>
+      <label class="watch-fld"><span>Qty</span>
+        <input id="hldQty" class="hld-in hld-num" type="number" min="0" step="any" placeholder="50" aria-label="Units held"></label>
+      <label class="watch-fld"><span>Avg cost</span>
+        <input id="hldCost" class="hld-in hld-num" type="number" min="0" step="any" placeholder="blank = latest quote" aria-label="Average cost per unit; leave blank to use the latest quote" title="Leave blank to retrieve the latest real quote. Replace it with your actual purchase average for true P&amp;L."></label>
+      <label class="watch-fld hld-grow"><span>Note</span>
+        <input id="hldNote" class="hld-in" placeholder="optional — lot, date, broker" aria-label="Position note"></label>
+      <button id="hldAdd" class="ghost-btn" type="button">Add position</button>
+    </div>
+    <div class="hld-form">
+      <label class="watch-fld"><span>Bars</span>
+        <select id="hldInterval" aria-label="Holdings bar interval">
+          <option value="1m">1 min</option><option value="5m">5 min</option><option value="15m">15 min</option>
+          <option value="60m">60 min</option><option value="1d" selected>1 day</option><option value="1wk">1 week</option>
+          <option value="1mo">1 month</option>
+        </select></label>
+      <label class="watch-fld"><span>Window</span>
+        <select id="hldRange" aria-label="Holdings bar window">
+          <option value="1mo">1 month</option><option value="3mo">3 months</option><option value="6mo" selected>6 months</option>
+          <option value="1y">1 year</option><option value="5y">5 years</option>
+        </select></label>
+      <label class="watch-fld"><span>Project</span>
+        <select id="hldHorizon" aria-label="Holdings projection horizon">
+          <option value="3">3 bars</option><option value="5" selected>5 bars</option><option value="10">10 bars</option>
+          <option value="20">20 bars</option>
+        </select></label>
+      <label class="watch-fld"><span>List</span>
+        <select id="hldFilter" aria-label="Filter positions by currency">
+          <option value="ALL">Every currency</option>
+        </select></label>
+      <label class="watch-fld"><span>Action</span>
+        <select id="hldAction" aria-label="Filter positions by desk action">
+          <option value="ALL">Any action</option><option value="BUY">Buy only</option><option value="HOLD">Hold only</option>
+          <option value="SELL">Sell only</option><option value="NO READ">No read only</option>
+        </select></label>
+      <button id="hldRun" class="ghost-btn" type="button">Read the book</button>
+      <button id="hldAgain" class="ghost-btn" type="button">Read again</button>
+      <button id="hldStop" class="ghost-btn" type="button" disabled>Stop</button>
+      <button id="hldFx" class="ghost-btn" type="button">Refresh FX</button>
+      <button id="hldExample" class="ghost-btn" type="button">Example book</button>
+      <button id="hldCsv" class="ghost-btn" type="button">Export CSV</button>
+      <button id="hldClear" class="ghost-btn" type="button">Clear book</button>
+      <span class="scan-status" id="hldStatus">No positions yet — type one above, paste rows below, or load the example book.</span>
+    </div>
+    <details class="hld-fold">
+      <summary class="hld-sum">Paste rows in bulk</summary>
+      <div class="hld-form hld-paste-row">
+        <textarea id="hldPaste" class="hld-paste" rows="2" spellcheck="false"
+          placeholder="Paste positions — one per line: symbol, currency, qty, avg cost, note   (leave cost blank to retrieve the latest quote)&#10;RELIANCE.NS, INR, 40, 2400, broker lot 1&#10;AAPL, USD, 12,,"></textarea>
+        <button id="hldPasteAdd" class="ghost-btn" type="button">Add pasted rows</button>
+      </div>
+    </details>
+  </div>
+
+  <div class="hld-summary" id="hldSummary"></div>
+  <!-- Currency legs fold away until they are wanted: open, this panel is ~100px of rates and manual
+       overrides; closed, its summary line still states every rate the book converted at and calls out
+       any leg that has none. Nothing is hidden that the line does not name. -->
+  <details class="hld-fx" id="hldFxRows"></details>
+
+  <div class="scan-scroll">
+    <table class="scan-table hld-table">
+      <caption class="sc-cap">Your positions, valued off the desk's own tapes and marked against the same engine the Scan tab uses.
+        <span class="muted" id="hldCount"></span></caption>
+      <thead><tr id="hldHead">
+        <th data-sk="sym" scope="col">Symbol</th>
+        <th data-sk="qty" scope="col" class="num">Qty</th>
+        <th data-sk="cost" scope="col" class="num">Avg cost</th>
+        <th data-sk="last" scope="col" class="num">Last</th>
+        <th data-sk="chg" scope="col" class="num">Day %</th>
+        <th data-sk="value" scope="col" class="num">Value</th>
+        <th data-sk="inr" scope="col" class="num">Value ₹</th>
+        <th data-sk="pnl" scope="col" class="num">P&L</th>
+        <th data-sk="pnlPct" scope="col" class="num">P&L %</th>
+        <th data-sk="wt" scope="col" class="num">Wt %</th>
+        <th data-sk="room" scope="col" class="num">Room to stop</th>
+        <th data-sk="score" scope="col" class="num">Score /10</th>
+        <th data-sk="action" scope="col">Action</th>
+        <th data-sk="why" scope="col">Why</th>
+      </tr></thead>
+      <tbody id="hldBody"></tbody>
+    </table>
+  </div>
+</main>
+
 <main class="books-view" id="booksView" hidden>
   <div class="books-bar">
     <div class="bk-ctl">
       <label class="watch-fld"><span>Symbols</span>
-        <select id="bkScope" aria-label="Which watch list to read fundamentals for">
+        <select id="bkScope" aria-label="Which names to read fundamentals for">
+          <option value="HLD">My Holdings book</option>
           <option value="ALL">All three lists</option>
           <option value="IN">India</option>
           <option value="US">United States</option>
@@ -481,6 +908,61 @@
   </div>
 </main>
 
+<main class="scan-view trends-view" id="trendView" hidden>
+  <div class="scan-bar">
+    <div class="scan-ctl">
+      <button id="trRun" class="ghost-btn" type="button">Read the book</button>
+      <button id="trAgain" class="ghost-btn" type="button" title="Ignore the cached daily tapes and re-request every holding">Read again</button>
+      <button id="trStop" class="ghost-btn" type="button" disabled>Stop</button>
+      <button id="trExport" class="ghost-btn" type="button">Export CSV</button>
+      <label class="watch-fld"><span>Show</span>
+        <select id="trShow" aria-label="Which rows to list">
+          <option value="all">Every name in the book</option>
+          <option value="trend">Only names with a direction</option>
+        </select></label>
+      <label class="watch-fld"><span>Tape</span>
+        <select id="trRange" aria-label="How much daily history to request">
+          <option value="3mo">3 months</option>
+          <option value="6mo">6 months</option>
+        </select></label>
+      <span class="grow"></span>
+      <span class="scan-status" id="trStatus">Nothing read yet — press Read the book.</span>
+    </div>
+    <div class="tr-legend" id="trLegend"></div>
+    <details class="sc-help">
+      <summary class="hld-sum">What each chip means, why the scale is the name’s own ATR, and what a missing tape prints.</summary>
+      <div class="sc-helpbody">
+        <p>Every column is the same holding read over a different number of the most recent <b>daily</b> bars — 3 through 10. A chip is one window’s verdict, and the window it belongs to is named in the header above it. Hover a chip for the arithmetic behind it; click the row for the full table.</p>
+        <p><b>UP / DOWN</b> — the window made a net move the name could not have made by chance, and it travelled in a reasonably straight line. <b>UP~ / DOWN~</b> — the same arrival by a churned route: the close got there, half of the path doubled back. <b>REVUP / REVDN</b> — the window is a V: it fell then recovered (or rose then gave back), and the close sits on the side the second leg pushed it to. <b>RNG</b> — neither leg is large enough to call. <b>EXP</b> — the window is much wider than its own noise and nets nothing, so liquidity was taken on both sides. <b>COIL</b> — the opposite: much narrower than its own noise, a contracting tape, not a trending one.</p>
+        <p>Nothing here is a fixed percentage. A move is measured against <b>ATR·√n</b> — the displacement this same name produces over this many bars by chance — so a 3% week in a quiet utility and a 3% week in a small-cap are not read as the same thing. The cut-offs printed under each row’s table are the desk’s own thresholds, not a rule from a screenshot.</p>
+        <p><b>Term structure</b> is the headline: whether the eight windows agree. All up is persistent; 3–5 days pointing one way inside 8–10 days pointing the other is a short turn inside a longer trend, and is named as a turn rather than averaged into "mixed".</p>
+        <p>A holding with no tape prints <b>no tape</b>, a tape shorter than the window prints <b>too few bars</b>, and a stale tape whose bars are all one price prints <b>NO RNG</b> — never a neutral read. The newest bar of an open session is marked <b>*</b>: that leg is not finished. One request per name, two at a time, and a daily tape this desk already holds for the Holdings or Watchlist tab is reused instead of re-requested.</p>
+      </div>
+    </details>
+  </div>
+
+  <div class="scan-scroll">
+    <table class="scan-table tr-table">
+      <caption class="sc-cap">Candlestick trend of every holding, read over each of the last 3 to 10 daily bars. <span class="muted" id="trCount"></span></caption>
+      <thead><tr id="trHead">
+        <th data-sk="sym" scope="col">Symbol</th>
+        <th data-sk="last" scope="col" class="num">Last</th>
+        <th data-sk="n3" scope="col" class="num">3d</th>
+        <th data-sk="n4" scope="col" class="num">4d</th>
+        <th data-sk="n5" scope="col" class="num">5d</th>
+        <th data-sk="n6" scope="col" class="num">6d</th>
+        <th data-sk="n7" scope="col" class="num">7d</th>
+        <th data-sk="n8" scope="col" class="num">8d</th>
+        <th data-sk="n9" scope="col" class="num">9d</th>
+        <th data-sk="n10" scope="col" class="num">10d</th>
+        <th data-sk="agree" scope="col" class="num">Term structure</th>
+        <th data-sk="why" scope="col">Longest clean read</th>
+      </tr></thead>
+      <tbody id="trBody"></tbody>
+    </table>
+  </div>
+</main>
+
 <div class="drawer" id="settingsDrawer" hidden>
   <div class="drawer-panel" role="dialog" aria-label="Settings">
     <div class="drawer-head">
@@ -504,6 +986,26 @@
         <div class="fld"><span>Sustained bars <em>consecutive volume confirmations</em></span><input type="number" id="setSustain" value="2" min="1" max="5"></div>
         <div class="fld"><span>Min. break margin <em>× ATR</em></span><input type="number" id="setMargin" value="0.15" min="0" step="0.05" max="2"></div>
         <label class="fld chk"><input type="checkbox" id="setRequireVol" checked><span>Never emit a signal without volume confirmation</span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Doji detection</legend>
+        <div class="fld"><span>Max body <em>% of the bar's own range</em></span><input type="number" id="setDojiBody" value="12" min="1" max="40" step="1"></div>
+        <div class="fld"><span>Min. range <em>× ATR — a narrower bar is a quiet tape, not a fight</em></span><input type="number" id="setDojiRange" value="0.35" min="0" max="2" step="0.05"></div>
+        <p class="muted small">Levels = the doji's high/low plus the break margin above, and the stop is the nearer of the doji's own extreme and the closest confirmed swing.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Hammer detection</legend>
+        <div class="fld"><span>Max body <em>% of the bar's own range</em></span><input type="number" id="setHammerBody" value="34" min="5" max="60" step="1"></div>
+        <div class="fld"><span>Min. shadow <em>× the body — the long side must dominate</em></span><input type="number" id="setHammerShadow" value="2" min="1" max="6" step="0.1"></div>
+        <div class="fld"><span>Min. range <em>× ATR — a thimble hammer is a rounding error</em></span><input type="number" id="setHammerRange" value="0.7" min="0" max="2" step="0.05"></div>
+        <p class="muted small">A bar with no body at all is left to the doji book, so no candle is priced twice. The far shadow must be no larger than the body; two big shadows is a long-legged doji.</p>
+      </fieldset>
+      <fieldset>
+        <legend>Plan book — Week 2 rules</legend>
+        <div class="fld"><span>Run-in needed <em>% move into the pattern before it is tradable</em></span><input type="number" id="setRunIn" value="10" min="0" max="50" step="1"></div>
+        <div class="fld"><span>Run-in window <em>bars the move is measured over</em></span><input type="number" id="setRunInBars" value="12" min="2" max="250" step="1"></div>
+        <div class="fld"><span>Max daily stop <em>% of the entry price</em></span><input type="number" id="setStopPct" value="3" min="0.1" max="25" step="0.1"></div>
+        <p class="muted small">Every doji and hammer print is also priced by the class rules: entry and stop at the pattern's own extremes, a 1:1.5 target, the next candle as the entry, dragonfly, gravestone, long-legged and visible-body bars named but not traded, a hammer needing no upper shadow and heavier volume than the day before. Short plans are marked as needing the F&amp;O book.</p>
       </fieldset>
       <fieldset>
         <legend>Live feed</legend>
@@ -536,25 +1038,27 @@
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
 <footer class="statusbar">
-  <span id="statusText">Idle.</span>
-  <span class="sep"></span>
-  <span id="feedText">feed: —</span>
-  <span class="sep"></span>
-  <span id="updatedText">—</span>
-  <span class="grow"></span>
   <span class="muted">Analytical aid, not investment advice. Verify levels before deployment.</span>
+  <span class="grow"></span>
+  <span class="muted">Structure Desk</span>
 </footer>
 
 <script src="js/util.js"></script>
+<script src="js/icons.js"></script>
 <script src="js/data.js"></script>
 <script src="js/tickers.js"></script>
 <script src="js/analysis.js"></script>
 <script src="js/indicators.js"></script>
 <script src="js/chart.js"></script>
+<script src="js/draw.js"></script>
+<script src="js/sim.js"></script>
 <script src="js/watchlist.js"></script>
 <script src="js/scanner.js"></script>
+<script src="js/screen.js"></script>
 <script src="js/fundamentals.js"></script>
 <script src="js/books.js"></script>
+<script src="js/holdings.js"></script>
+<script src="js/trend.js"></script>
 <script src="js/ui.js"></script>
 <script>SD.boot();</script>
 </body>

@@ -1,0 +1,5 @@
+horizon,ticker,target date,forecast close,forecast move % (path),direct head %,+/-1 sigma %,cost of a round trip %,"raw signal, gate ignored",recommendation
+Tomorrow (1 session),CPALL.BK,2026-11-16,49.22,-0.57,-0.57,1.08,0.35,TRIM / DO NOT ADD - weak,HOLD - model has no out-of-sample edge at this horizon
+Next days (3 sessions),CPALL.BK,2026-11-18,48.71,-1.59,,1.86,0.35,TRIM / DO NOT ADD - weak,HOLD - model has no out-of-sample edge at this horizon
+Next week (5 sessions),CPALL.BK,2026-11-20,48.32,-2.38,-1.11,2.78,0.35,TRIM / DO NOT ADD - weak,HOLD - model has no out-of-sample edge at this horizon
+Next month (21 sessions),CPALL.BK,2026-12-14,48.68,-1.66,-1.0,6.61,0.35,TRIM / DO NOT ADD - weak,HOLD - model has no out-of-sample edge at this horizon

@@ -32,7 +32,7 @@ SD.Watch = (function () {
   let clearArmed = 0;
   // Eight names on 5-minute bars is eight requests every tick; a stack is for scanning, so it
   // defaults to the daily read and leaves intraday to the single-symbol Desk.
-  const state = { basket: 'US', interval: '1d', range: '6mo', auto: true };
+  const state = { basket: 'US', interval: '1d', range: '6mo', auto: true, held: true };
 
   /* ------------------------------------------------------------------ boot */
   function init(bridge) {
@@ -43,12 +43,14 @@ SD.Watch = (function () {
       state.interval = saved.interval || state.interval;
       state.range = saved.range || state.range;
       state.auto = saved.auto !== false;
+      state.held = saved.held !== false;
     }
     const want = RANGE_FOR[state.interval];
     if (want && RANK[state.range] < RANK[want]) state.range = want;
     $('#watchInterval').value = state.interval;
     $('#watchRange').value = state.range;
     $('#watchAuto').checked = state.auto;
+    $('#watchHeld').checked = state.held;
 
     book = {};
     MARKETS.forEach(m => {
@@ -99,20 +101,47 @@ SD.Watch = (function () {
   function mount() {
     const host = $('#watchStack');
     host.textContent = '';
-    rows.forEach(r => host.appendChild(r.el));
-    $('#watchEmpty').hidden = rows.length > 0;
+    rows.forEach(r => { if (shown(r)) host.appendChild(r.el); });
+    paintEmpty();
     syncChips();
   }
 
+  /* ------------------------------------------------------------------ holdings scope
+     The book is the set of names money is actually sitting in, so the stack, the scan, the screen and
+     the books all default to it. A name outside the book is detached from the DOM, never deleted —
+     untick "Holdings only" and the list is exactly as it was, tapes and all. */
+  function heldOf(row) {
+    if (!SD.Holdings) return null;
+    return SD.Holdings.position((row.series && row.series.symbol) || row.key, row.series && row.series.currency);
+  }
+  function bookSize() { return SD.Holdings ? SD.Holdings.book().length : 0; }
+  function scoped() { return state.held && bookSize() > 0; }
+  function shown(row) { return !scoped() || !!heldOf(row); }
+
+  const EMPTY_TEXT = 'This list is empty. Add tickers above — every row runs the same close-weighted ' +
+    'structure engine as the Desk tab, stacked so a whole market can be read at once. Each list ' +
+    '(US, India, Singapore) keeps its own names, and only the open one is polled.';
+
+  function paintEmpty() {
+    const el = $('#watchEmpty'), visible = shownCount();
+    el.hidden = visible > 0;
+    if (visible) return;
+    el.textContent = rows.length
+      ? 'None of the ' + rows.length + ' name(s) on this list is in your Holdings book — untick Holdings only to read the whole list.'
+      : EMPTY_TEXT;
+  }
+  function shownCount() { return rows.filter(shown).length; }
+
   function syncChips() {
     $$('#watchMarkets .wm-btn').forEach(b => {
+      const list = book[b.dataset.basket].rows;
       const on = b.dataset.basket === state.basket;
       b.classList.toggle('is-on', on);
       b.setAttribute('aria-selected', on ? 'true' : 'false');
-      $('.wm-n', b).textContent = book[b.dataset.basket].rows.length;
+      $('.wm-n', b).textContent = scoped() ? list.filter(shown).length + '/' + list.length : list.length;
     });
     const n = $('#watchTabCount');
-    if (n) n.textContent = rows.length;
+    if (n) n.textContent = scoped() ? rows.filter(shown).length + '/' + rows.length : rows.length;
     // The Scan badge counts the whole book, not the open list — that is what a scan ranks.
     const sc = $('#scanTabCount');
     if (sc) sc.textContent = MARKETS.reduce((a, m) => a + (book[m.id] ? book[m.id].rows.length : 0), 0);
@@ -152,6 +181,14 @@ SD.Watch = (function () {
     });
     U.on($('#watchRange'), 'change', e => { state.range = e.target.value; save(); refreshAll(); });
     U.on($('#watchAuto'), 'change', e => { state.auto = e.target.checked; save(); state.auto ? startPoll() : stopPoll(); });
+    U.on($('#watchHeld'), 'change', e => {
+      state.held = e.target.checked;
+      save(); mount(); paintAll();
+      if (!state.held) setStatus('Holdings only off — every name on this list is visible again. Nothing was deleted.');
+      else if (!bookSize()) setStatus('Holdings only is ticked but the book is empty — add positions on the Holdings tab first.');
+      else setStatus('Scoped to the book: ' + shownCount() + ' of ' + rows.length +
+        ' name(s) on this list are held out of ' + bookSize() + ' position(s). Untick Holdings only to read the rest.');
+    });
     U.on($('#watchRefresh'), 'click', () => refreshAll());
     U.on($('#watchClear'), 'click', clearList);
 
@@ -168,7 +205,7 @@ SD.Watch = (function () {
   function save() {
     const baskets = {};
     MARKETS.forEach(m => { baskets[m.id] = book[m.id].rows.map(r => r.key); });
-    U.store.set('watchlist', { baskets: baskets, basket: state.basket, interval: state.interval, range: state.range, auto: state.auto });
+    U.store.set('watchlist', { baskets: baskets, basket: state.basket, interval: state.interval, range: state.range, auto: state.auto, held: state.held });
     syncChips();
   }
 
@@ -180,7 +217,7 @@ SD.Watch = (function () {
       '<header class="wl-head">' +
       '<button class="wl-key" type="button" title="Open this symbol on the Desk tab"></button>' +
       '<span class="wl-name"></span>' +
-      '<span class="wl-venue"></span><span class="grow"></span>' +
+      '<span class="wl-venue"></span><span class="wl-hold"></span><span class="grow"></span>' +
       '<span class="wl-price">—</span><span class="wl-chg"></span><span class="wl-rvol"></span>' +
       '<span class="wl-verdict"></span><span class="wl-sigs"></span><span class="wl-time"></span>' +
       '<span class="wl-tools">' +
@@ -199,6 +236,7 @@ SD.Watch = (function () {
     $('.wl-key', el).textContent = key;
     // Named the moment the row exists: a row whose tape fails still has to say what it was meant to be.
     $('.wl-name', el).textContent = SD.Tickers.nameOf(key);
+    paintHold(row);
     setNote(row, 'queued — ' + state.interval + ' · ' + state.range);
 
     U.on($('.wl-key', el), 'click', () => openInDesk(row));
@@ -368,7 +406,10 @@ SD.Watch = (function () {
       const b = book[m.id];
       if (!b) return;
       // A tape fetched under a different bar size is not the same book — re-read it, don't rank it.
-      b.rows.forEach(r => { if (o.force || !r.series || r.spec !== want) queue.push(r); });
+      b.rows.forEach(r => {
+        if (o.only && !o.only(r)) return;
+        if (o.force || !r.series || r.spec !== want) queue.push(r);
+      });
     });
     if (!queue.length) { o.onDone && o.onDone({ ok: 0, bad: 0, total: 0 }); return { ok: 0, bad: 0, total: 0 }; }
     busy = true;
@@ -378,10 +419,15 @@ SD.Watch = (function () {
     return r;
   }
 
-  /* How many names the book holds versus how many already carry a tape. */
-  function scanProgress() {
+  /* How many names the book holds versus how many already carry a tape. Pass `only` to count the
+     names a scoped scan will actually rank. */
+  function scanProgress(o) {
     let all = 0, ready = 0;
-    MARKETS.forEach(m => (book[m.id] ? book[m.id].rows : []).forEach(r => { all++; if (r.model) ready++; }));
+    const only = (o || {}).only;
+    MARKETS.forEach(m => (book[m.id] ? book[m.id].rows : []).forEach(r => {
+      if (only && !only(r)) return;
+      all++; if (r.model) ready++;
+    }));
     return { all, ready, busy };
   }
 
@@ -415,6 +461,8 @@ SD.Watch = (function () {
 
   function activate() {
     active = true;
+    // The book may have changed while this tab was closed, so the scope is re-applied on entry.
+    mount();
     paintAll();
     if (!rows.some(r => r.series)) refreshAll();
     // Starting the loop is separate from the first load: skipping it left the tab static forever.
@@ -423,6 +471,16 @@ SD.Watch = (function () {
   function deactivate() { active = false; stopPoll(); }
 
   /* ------------------------------------------------------------------ painting */
+  /* The book rides along with the row: a name you actually own carries its size, the cost it was
+     taken at and what the desk's own price makes of it, so the stack reads as a portfolio and not as
+     a shopping list. A name nobody holds keeps the slot empty. */
+  function paintHold(row) {
+    const el = $('.wl-hold', row.el);
+    if (!el || !SD.Holdings) return;
+    el.innerHTML = SD.Holdings.badge((row.series && row.series.symbol) || row.key, row.series && row.series.currency);
+    row.el.classList.toggle('is-held', !!el.innerHTML);
+  }
+
   function paintRow(row) {
     const m = row.model, s = row.series, el = row.el;
     if (!m) return;
@@ -455,6 +513,7 @@ SD.Watch = (function () {
       ? '<span class="pill ' + (m.signals[0].dir === 'up' ? 'up' : 'down') + '">' + confirmed + ' signal' + (confirmed > 1 ? 's' : '') + '</span>'
       : '<span class="pill flat">no signal</span>';
     $('.wl-time', el).textContent = s.bars.length + ' bars · ' + s.granularity + ' · via ' + (s.via || '—');
+    paintHold(row);
 
     const res = st.resistance, sup = st.support;
     let note = (res ? 'resistance ' + U.fmtPrice(res.price, m.dec) : 'no overhead swing') +
@@ -485,7 +544,9 @@ SD.Watch = (function () {
     }));
   }
 
-  function paintAll() { rows.forEach(r => { if (r.model) paintRow(r); }); }
+  /* The chip is painted for every row, tape or not: a holding with no quote still has to show that
+     you own it, and the book may have been edited while this tab was closed. */
+  function paintAll() { rows.forEach(r => { paintHold(r); if (r.model) paintRow(r); }); }
 
   // Engine settings changed on the Desk tab: recompute from the cached series, no new requests.
   // Every basket is recomputed, not just the open one, because the Scan tab reads closed lists too.

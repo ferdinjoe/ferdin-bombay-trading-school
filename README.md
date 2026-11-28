@@ -96,12 +96,16 @@ cd market-structure-desk
 node tools/serve.js 8931
 ```
 Open `http://127.0.0.1:8931/`. `node tools/serve.js [port] [rootDir]` — passing the repository root as
-`rootDir` serves the lecture decks too.
+`rootDir` serves the lecture decks too. That same process is the desk's and the decks' own quote relay
+(`GET /proxy?url=…`, Yahoo quote hosts only), which is what keeps a 3-second classroom tape off the free
+relays' shared quota. A copy that has been running since before the relay existed does not have the route:
+close it and run the command again.
 
 ### Option 3 — open the file directly
 Double-click `index.html`. The chart tools, the offline listing file and pasted OHLCV all work; live
-quotes depend on the public CORS relays, which behave better from an `http://` origin than from
-`file://`.
+quotes first try the desk relay at `http://127.0.0.1:8931/proxy` — if that server is running, `file://`
+reads behave exactly like a served page — and otherwise fall back to the public CORS relays, which
+behave better from an `http://` origin.
 
 ### Optional — refresh the Indian listing universe
 The suggestion dropdown is seeded from `data/nse-listed.csv`, which ships inside the app:
@@ -119,8 +123,15 @@ without a crumb.
 1. Start the desk, then pick an instrument in the ticker box. `AAPL`, `RELIANCE`, `NIFTY`, `TATACHEM`,
    `D05.SI` all work; the dropdown fills in the exchange suffix so you do not have to know it.
 2. Pick a window from the timeline bar — **Intraday** (1m to 90m), **Swing** (1h · 3M up to 1D · 6M),
-   **Position** (1Y, 5W, 10M, Max) — or set a **Custom window** with two dates and an interval. **Back
-   to live** returns to the auto-refreshing tape.
+   **Position** (1Y, 5W, 10M, Max) — or the **Session window**: `Today 1h` / `Yest 1h` / `3d 1h` /
+   `5d 1h` / `10d 1h` load hourly candles over that run of days, and the two date boxes under them take
+   the same window typed by hand (one date is that day alone, two are a continuous run). **Context**
+   prepends whole days before the first date so the swing and doji labels have a trend behind the
+   opening candle. A day the venue did not trade — a Sunday, a holiday — says so and points at the date
+   boxes, and a date older than the interval's memory is refused before it is asked for: hourly candles
+   reach back roughly 730 days on this feed, so 2024 is read as `1 day` (the small line under the group
+   names the floor for whichever interval is selected, and the date boxes will not accept earlier).
+   **Back to live** returns to the auto-refreshing tape; a chosen window survives a reload.
 3. Read the right-hand rail: the verdict and its score, the confirmed signals, the event log, and the
    unconfirmed list. Hover the chart for a crosshair and bar readout; click a bar to focus it.
 4. For a class point, press **Replay** and step bar by bar, or use the Market chips to put NIFTY beside
@@ -170,11 +181,18 @@ Globals are hung off `window.SD` — `SD.U`, `SD.Data`, `SD.Tickers`, `SD.Analys
 ## Data, and what is deliberately not claimed
 
 - Quotes come from Yahoo's public chart and search endpoints. A browser cannot call them directly (no
-  `Access-Control-Allow-Origin`), so requests go through free public relays with automatic failover;
-  the base URL and proxy template are editable in Settings.
-- The relay is rate limited. Keep the price tick at 5 seconds, avoid scanning while a tick is due, and
-  expect the app to back off when a relay returns `429`. The status line and the data-quality card say
-  which path answered and how old the tape is.
+  `Access-Control-Allow-Origin`), so every request walks a failover chain — and the first path on it is
+  `tools/serve.js` itself (`GET /proxy?url=…`, the two Yahoo quote hosts only, loopback only). Serve the
+  desk or a lecture deck from that process and the chip reads **desk**: no shared quota is involved. The
+  base URL and proxy template are editable in Settings; a hand-typed proxy is placed behind the desk's
+  own route. Full detail in `market-structure-desk/README.md`.
+- A server that started before `/proxy` existed has no such route. The desk proves it before complaining:
+  it asks `/proxy` with no `url`, and `404`/no answer means the route is genuinely missing — the report
+  then names the restart command — while any other reply, including a `404` for one symbol that Yahoo does
+  not list, keeps the desk path in first place. The public relays share one quota between everyone, so a
+  path that returns `429` rests 90 s and a timed-out or refused path rests 25 s, and each path gets its own
+  share of the 22 s budget instead of the whole timeout. Keep the price tick at 5 seconds and avoid
+  scanning while a tick is due.
 - If every relay fails, the Desk falls back to a synthetic tape and says so — the label reads **Demo
   tape**, and the status bar and toast both announce it. A demo tape is never presented as a quote.
 - Statement lines the free feed does not carry — promoter holding, pledges, face value where missing —
@@ -190,14 +208,36 @@ Globals are hung off `window.SD` — `SD.U`, `SD.Data`, `SD.Tickers`, `SD.Analys
 Headless, no dependencies, no network:
 
 ```
-node test/ticker-harness.js        # directory, suggestion ranking, aliases, hygiene   (86)
-node test/symbol-harness.js        # symbol shapes, candidate chain, venue labelling    (73)
-node test/engine-harness.js        # swing detection, signals, scoring                  (91)
+node test/engine-harness.js        # swings, signals, scoring, doji + hammer books     (298)
+node test/draw-harness.js          # drawing geometry, hit-tests, anchors, serialising  (149)
+node test/sim-harness.js           # replay accounting, brackets, scaling, fees         (192)
+node test/screen-harness.js        # condition parsing, precedence, warm-up, crosses    (196)
+node test/ticker-harness.js        # directory, suggestion ranking, aliases, hygiene     (86)
+node test/symbol-harness.js        # symbol shapes, candidate chain, venue labelling     (73)
+node test/indicator-harness.js     # indicator maths against hand-computed values        (41)
 node test/fund-harness.js          # statements, ratios, screener parser                (109)
-node test/indicator-harness.js     # indicator maths against hand-computed values       (41)
+node test/holdings-harness.js      # book arithmetic, FX legs, cost autofill            (121)
+node test/trend-harness.js         # every class the 3…10 day window can print          (124)
+node test/relay-harness.js         # chain order, rested relays, budget split, desk probe, session windows, interval reach (109)
+node test/icons-harness.js         # every glyph asked for exists; panels, slots, ids and the date-box floor agree (98)
 ```
 
-400 assertions, all expected to pass. `node test/feed-smoke.js [SYMBOL...]` is the optional network
+Run them from `market-structure-desk/` — 1,600 assertions in all, every one expected to pass.
+The holdings, trend and relay files also hold the failure-wording rules: a chip on another tab prices
+itself from the tape that tab is really holding, a Trends read stops the queue when the relays throttle
+instead of printing the same fault on all six holdings, and the status line blames a missing `/proxy`
+relay only after a no-argument `GET /proxy` proves it absent — a Yahoo `404` for one symbol, forwarded
+through a working relay, must keep the desk path (that misread put all six holdings onto the shared
+public relays and printed a restart command on a clean read). The relay file also fixes the reach rules:
+a `422` that states its own limit is read off the error body and stops the chain after the path that
+answered, a window wholly outside an interval's memory is refused without spending a request, a run that
+only *starts* too early is clipped instead of refused, and the floor keeps one day of margin because
+period1 exactly 730 days back is refused while 729 answers. The icons file holds the three
+glyph and readability rules that live verification taught: a glyph button rewrites its words through
+`.ic-txt` or `aria-label`, never through its own `textContent` (that deleted the play button's `<svg>`),
+`swapIc()` accepts either the slot or the button owning it (that left the chart-type lead on candles),
+and a Trends chip wraps its phrase on a phone instead of clipping "Rever…".
+`node test/feed-smoke.js [SYMBOL...]` is the optional network
 smoke test — it reaches the live feed, so run it only when you want to prove routing.
 
 For layout work the app is rendered inside a 390 px iframe and the DOM is measured, because the phone
@@ -209,9 +249,11 @@ checks cannot be made by resizing the browser window.
 
 | Symptom | What it means |
 | --- | --- |
-| `429` in the console, tape goes stale | The free relay is rate limiting. Stop auto-refresh, wait a minute, or set your own proxy in Settings. |
+| `429` in the console, tape goes stale | A public relay is rate limiting and that path now rests for 90 s. Serve the page from `tools/serve.js` so quotes come from `feed: desk` instead of a shared quota. |
+| `no relay returned data (N of 7 paths failed…)` | Nothing on the chain answered. The report names what failed, what is resting and what ran out of budget. If the chip is not **desk**, restart `tools/serve.js`. |
 | Status reads `Demo tape` | No relay answered. Structure tools still work; the prices are synthetic. |
 | A ticker will not load | Try it with its venue: `CROPSTER.BO`, `RELIANCE.NS`, `^NSEI`. Settings → *Forget remembered ticker matches* clears a wrong match the desk cached. |
+| `… reach back only to <date> … is older than the tape exists` | Not a fault — that interval has no stored history at the date typed. This feed keeps 1m for 30 days, 5m–30m and 90m for 60, hourly for 730, and daily/weekly/monthly back to year 2000, so 2024 is read as `1 day`. The Session window prints the floor for the interval selected and names an interval that can serve the dates. |
 | Port 8931 already in use | Another copy is running — open `http://127.0.0.1:8931/`, or `set SD_PORT=8941` and relaunch. |
 | Lists, notes or settings need clearing | Delete the `sd:*` keys in the browser's `localStorage` for this origin. `file://` and `http://127.0.0.1:8931` are different origins and keep separate copies. |
 | Live quotes fail from `file://` | Use the launcher or `node tools/serve.js` so the page runs on an `http://` origin. |

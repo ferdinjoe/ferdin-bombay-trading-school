@@ -1,0 +1,86 @@
+{
+ "chart": {
+  "result": [
+   {
+    "meta": {
+     "symbol": "SYNBSE.BO",
+     "currency": "INR",
+     "exchangeName": "BSE",
+     "fullExchangeName": "BSE",
+     "instrumentType": "EQUITY",
+     "firstTradeDate": 1716435900,
+     "timezone": "IST",
+     "exchangeTimezoneName": "Asia/Kolkata",
+     "gmtoffset": 19800,
+     "longName": "Synthetic BSE Fixture Co (hand-built, not market data)",
+     "shortName": "SYNBSE SYNTHETIC FIXTURE",
+     "regularMarketPrice": 112.5,
+     "chartPreviousClose": 99.5,
+     "priceHint": 2,
+     "synthetic_fixture": "Hand-built for tests. Never captured from a vendor. Not market data."
+    },
+    "timestamp": [
+     1794195900,
+     1794282300,
+     1794368700,
+     1794455100,
+     1794541500
+    ],
+    "indicators": {
+     "quote": [
+      {
+       "open": [
+        99.5,
+        100.0,
+        102.0,
+        40.0,
+        102.0
+       ],
+       "high": [
+        100.6,
+        101.4,
+        101.5,
+        40.5,
+        113.0
+       ],
+       "low": [
+        99.1,
+        99.6,
+        101.0,
+        39.4,
+        102.0
+       ],
+       "close": [
+        100.0,
+        101.0,
+        102.0,
+        40.0,
+        112.5
+       ],
+       "volume": [
+        1250000,
+        1180000,
+        1310000,
+        4900000,
+        2050000
+       ]
+      }
+     ],
+     "adjclose": [
+      {
+       "adjclose": [
+        100.0,
+        101.0,
+        102.0,
+        40.0,
+        112.5
+       ]
+      }
+     ]
+    },
+    "events": {}
+   }
+  ],
+  "error": null
+ }
+}

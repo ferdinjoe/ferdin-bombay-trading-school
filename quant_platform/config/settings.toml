@@ -1,0 +1,52 @@
+# Phase 1 configuration. Every value here is a decision the code will otherwise make for you.
+# Anything except a secret can also be overridden with QP__<SECTION>__<FIELD> in the environment,
+# e.g. QP__INGEST__LIMIT=10 or QP__INGEST__PROVIDER_ORDER=yahoo,fixture
+
+[http]
+timeout_s = 20.0
+max_attempts = 3
+backoff_s = 0.8
+min_interval_s = 0.25     # per host
+per_minute = 60           # per host rolling ceiling
+
+[ingest]
+universes = ["NIFTY50", "SENSEX", "SP500", "STI", "INDICES", "FX"]
+lookback_days = 730       # daily history is deeper than this; it is the hourly window that is not
+interval = "1d"
+max_instruments = 60      # a bounded default: a free feed survives 60 calls, not 5,000
+provider_order = ["yahoo", "nse_archive", "fixture"]
+
+[validation]
+max_daily_move_pct = 25.0
+max_intraday_range_pct = 40.0
+stale_session_limit = 10
+max_calendar_gap = 5
+min_volume_nonzero_ratio = 0.5
+
+[providers]
+yahoo_base_url = "https://query1.finance.yahoo.com/v8/finance/chart/"
+yahoo_fundamentals_enabled = true
+nse_archive_base_url = "https://nsearchives.nseindia.com/content/"
+alpha_vantage_base_url = "https://www.alphavantage.co/query"
+# The SEC's public registrant file. Used only by scripts/build_seed_universes.py to stamp which US
+# venue names a ticker - never by a quote read. Fair access asks for a company name and an admin
+# contact here; leave the default and it sends no contact details. Override: QP__PROVIDERS__SEC_USER_AGENT
+sec_base_url = "https://www.sec.gov/files/"
+sec_user_agent = "quant-platform/0.1 (research seed builder; contact not configured)"
+fixture_dir = "tests/fixtures"
+store_raw = true
+
+[paths]
+raw_dirname = "data/raw"
+processed_dirname = "data/processed"
+features_dirname = "data/features"
+models_dirname = "data/models"
+logs_dirname = "data/logs"
+seed_dirname = "data/seed"
+db_filename = "quant.sqlite3"
+
+[web]
+host = "127.0.0.1"     # loopback only; a desk on this machine, not a site
+port = 8961            # clear of the structure desk (8931) and the lectures (8952)
+open_browser = true    # serve opens the tab once the port answers
+recent_limit = 40

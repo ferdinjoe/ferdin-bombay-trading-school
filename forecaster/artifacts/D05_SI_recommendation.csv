@@ -1,0 +1,5 @@
+horizon,ticker,target date,forecast close,forecast move % (path),direct head %,+/-1 sigma %,cost of a round trip %,"raw signal, gate ignored",recommendation
+Tomorrow (1 session),D05.SI,2026-11-16,69.95,0.07,0.07,0.82,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next days (3 sessions),D05.SI,2026-11-18,70.05,0.22,,1.41,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next week (5 sessions),D05.SI,2026-11-20,70.24,0.49,0.66,2.03,0.35,BUY - weak (edge sits inside the noise),BUY - weak (edge sits inside the noise)
+Next month (21 sessions),D05.SI,2026-12-14,70.56,0.95,2.33,4.84,0.35,BUY - weak (edge sits inside the noise),BUY - weak (edge sits inside the noise)

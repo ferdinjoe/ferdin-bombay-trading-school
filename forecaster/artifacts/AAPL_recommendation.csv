@@ -1,0 +1,5 @@
+horizon,ticker,target date,forecast close,forecast move % (path),direct head %,+/-1 sigma %,cost of a round trip %,"raw signal, gate ignored",recommendation
+Tomorrow (1 session),AAPL,2026-11-17,354.11,0.2,0.2,1.16,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next days (3 sessions),AAPL,2026-11-19,355.53,0.6,,2.01,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon
+Next week (5 sessions),AAPL,2026-11-23,357.25,1.09,0.17,3.11,0.35,BUY - weak (edge sits inside the noise),BUY - weak (edge sits inside the noise)
+Next month (21 sessions),AAPL,2026-12-15,376.72,6.6,1.94,6.96,0.35,BUY - weak (edge sits inside the noise),BUY - weak (edge sits inside the noise)

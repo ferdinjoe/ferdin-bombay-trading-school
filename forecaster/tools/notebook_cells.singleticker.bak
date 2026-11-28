@@ -1,0 +1,1138 @@
+# %% [markdown]
+# # Stock LSTM Forecaster - a ticker array, run once per ticker
+#
+# **Input an array of tickers -> for EACH ticker pull daily prices from several independent internet sources -> cross-check the sources against each other -> train its own 2-stack LSTM with early stopping -> get a BUY / HOLD / SELL call for the next days, the next week and the next month, with its own set of charts.**
+#
+# Run order: set `TICKERS` in the *Configuration* cell, then `Kernel > Restart & Run All`.
+# Sections 6 to 9 walk the array again and print **one figure block per ticker**, in the order of `TICKERS`. Section 10 puts every ticker on the same axes.
+# Nothing here is financial advice - see the last cell.
+#
+# | Section | What it decides |
+# |---|---|
+# | 1 Configuration | The ticker array and every knob. |
+# | 2 Sources | Yahoo by two doors, Stooq, Alpha Vantage - pulled per ticker. |
+# | 3 Features | No-lookahead technical state built from OHLCV only. |
+# | 4 Model | `LSTM(96) -> LSTM(48) -> Dense` predicting 1 / 5 / 21 session forward returns. |
+# | 5 Epochs | Early stopping, then a learning-curve audit naming the under- and over-trained ends - per ticker. |
+# | 6 Data, per ticker | The frame each model trained on: close, realised vol, RSI, plus the source reconciliation. |
+# | 7 Epochs, per ticker | Learning curve, the chosen epoch, and the over/under-training verdict. |
+# | 8 Evaluation, per ticker | Untouched test block: error vs the flat baseline, directional accuracy, cost-aware backtest. |
+# | 9 Forecast, per ticker | Rolled-forward path with an uncertainty band and the four calls. |
+# | 10 Comparison | Every ticker's paths on one set of axes, every call in one table. |
+
+# %%
+# --- dependencies / environment ------------------------------------------------
+import io
+import math
+import os
+import sys
+import time
+import warnings
+from datetime import datetime
+from urllib.parse import quote
+
+import numpy as np
+import pandas as pd
+import requests
+import matplotlib.pyplot as plt
+
+warnings.filterwarnings("ignore")
+pd.set_option("display.width", 220)
+pd.set_option("display.max_colwidth", 95)
+%matplotlib inline
+print("python", sys.version.split()[0], "| pandas", pd.__version__, "| numpy", np.__version__)
+
+
+def _naive(idx):
+    # Drop the UTC offset by KEEPING the wall-clock stamp the vendor wrote, then floor to the
+    # session date. Converting to UTC first is the classic daily-bar mistake: an NSE bar
+    # stamped 00:00 +05:30 becomes 18:30 the previous day, and the series silently shifts.
+    if getattr(idx, "tz", None) is not None:
+        idx = idx.tz_localize(None)
+    return idx.normalize()
+
+
+def _session_dates(idx, tz_name=None):
+    # Two Yahoo doors stamp the same session differently: the library uses exchange-local
+    # midnight, the chart API uses the session open in UTC. Move to the exchange's calendar
+    # first, then drop the offset, so both doors produce the same date key and can be compared.
+    if tz_name and getattr(idx, "tz", None) is not None:
+        try:
+            idx = idx.tz_convert(tz_name)
+        except Exception:
+            pass
+    return _naive(idx)
+
+
+def hlabel(h):
+    return "%d session%s" % (h, "" if h == 1 else "s")
+
+
+def _slug(sym):
+    return sym.replace("^", "").replace(".", "_").replace("/", "_").replace(" ", "")
+
+
+def _money(x):
+    return "{:,.2f}".format(float(x))
+
+
+# %% [markdown]
+# ## 1. Configuration - **edit this cell**
+
+# %%
+# ---------------------------------------------------------------------------
+# THE INPUT: an array of symbols, any form Yahoo Finance understands.
+# The whole pipeline below runs once per entry, each with its own model and charts.
+#   US equity / ETF / index : "AAPL", "NVDA", "SPY", "^GSPC"
+#   India NSE               : "RELIANCE.NS", "TCS.NS", "INFY.NS", "^NSEI"
+#   India BSE               : "TCS.BO"
+#   Singapore               : "D05.SI"
+#   Thailand                : "CPALL.BK"
+#   Japan / Europe          : "7203.T", "HSBA.L", "SAP.DE"
+# ---------------------------------------------------------------------------
+DEFAULT_TICKERS = ["RELIANCE.NS", "TCS.NS", "AAPL", "D05.SI", "CPALL.BK"]
+_csv = os.environ.get("LSTM_TICKERS") or os.environ.get("LSTM_TICKER") or ""
+TICKERS = [t.strip() for t in _csv.split(",") if t.strip()] or DEFAULT_TICKERS
+
+START = "2015-01-01"          # earliest bar to ask the sources for
+ALPHA_VANTAGE_KEY = ""        # optional: free key from alphavantage.co/support#api
+
+# --- model / training knobs (shared by every ticker) --------------------------
+N_STEPS = 60                  # trading sessions of history the LSTM sees per prediction
+HORIZONS = [1, 5, 21]         # sessions ahead the model predicts: day / week / month
+BATCH = 64
+TRAIN_FRAC, VAL_FRAC = 0.70, 0.15   # remainder is the untouched test block
+SEED = 7
+# The two knobs below are what an "optimal, neither over- nor under-trained" epoch
+# count is chosen against. They are env-overridable so a batch run can be cheap
+# without editing the notebook.
+MAX_EPOCHS = int(os.environ.get("LSTM_MAX_EPOCHS", "200"))
+PATIENCE = int(os.environ.get("LSTM_PATIENCE", "20"))
+
+# --- recommendation knobs ----------------------------------------------------
+ROUND_TRIP_COST_PCT = 0.35    # brokerage + STT + stamp + slippage, buy AND sell. Set to your broker.
+Z = 1.0                       # 1.0 ~ 68% band, 1.64 ~ 90% band. Wider band = fewer, stronger calls.
+
+OUT_DIR = os.path.abspath("artifacts")
+os.makedirs(OUT_DIR, exist_ok=True)
+CASES = [("Tomorrow (1 session)", 1), ("Next days (3 sessions)", 3),
+         ("Next week (5 sessions)", 5), ("Next month (21 sessions)", 21)]
+
+print("TICKERS (%d) =" % len(TICKERS), TICKERS)
+print("horizons =", HORIZONS, "| round-trip cost =", ROUND_TRIP_COST_PCT,
+      "% | epoch ceiling =", MAX_EPOCHS, "| patience =", PATIENCE)
+print("budget: fitting is the slow part, roughly 1-2 minutes per ticker on CPU. "
+      "A ticker that cannot be fetched is reported as failed and the run continues.")
+
+# %% [markdown]
+# ## 2. Sources
+#
+# Four independent readers of the same tape, called once per ticker. Two are Yahoo through
+# different doors, because the Python library and the raw chart endpoint get throttled
+# separately. Stooq and Alpha Vantage are genuinely different vendors, so a price all of
+# them agree on is a price worth trusting. A source that refuses is reported as refusing -
+# never filled in.
+
+# %%
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) price-reconciliation"}
+OHLC = ["open", "high", "low", "close", "volume"]
+
+
+def _tidy(df, label, tz=None):
+    out = df.copy()
+    out.columns = [str(c).strip().lower().split(".")[0] if c.lower().startswith(("open", "high", "low", "close", "vol")) else str(c).strip().lower() for c in out.columns]
+    out = out.rename(columns={"vol": "volume", "adjclose": "close"})
+    out = out[[c for c in OHLC if c in out.columns]]
+    out.index = _session_dates(pd.to_datetime(out.index), tz)   # normalise to session date BEFORE de-duping
+    out.index.name = "date"
+    out = out.sort_index().astype(float)
+    out = out[out["close"] > 0]
+    if "high" in out and "low" in out:
+        out = out[out["high"] >= out["low"]]
+    out = out[~out.index.duplicated(keep="last")]
+    out.attrs["source"] = label
+    return out
+
+
+def fetch_yahoo(symbol, start):
+    # route 1: the yfinance library. auto_adjust=True -> split and dividend adjusted.
+    try:
+        import yfinance as yf
+        raw = yf.Ticker(symbol).history(start=start, auto_adjust=True, actions=False)
+        if raw is None or len(raw) < 120:
+            print("  yahoo-lib: fewer than 120 bars (got %s)" % (0 if raw is None else len(raw)))
+            return None
+        return _tidy(raw, "yahoo-lib")
+    except Exception as exc:
+        print("  yahoo-lib failed:", type(exc).__name__, str(exc)[:90])
+        return None
+
+
+def fetch_yahoo_chart(symbol, start):
+    # route 2: the chart REST endpoint called directly - no library, no crumb.
+    try:
+        p1 = int(pd.Timestamp(start).timestamp())
+        p2 = int(datetime.utcnow().timestamp()) + 86400
+        url = ("https://query1.finance.yahoo.com/v8/finance/chart/%s"
+               "?period1=%d&period2=%d&interval=1d&events=div%%2Csplits" % (quote(symbol, safe="^.=+-"), p1, p2))
+        node = requests.get(url, headers=HEADERS, timeout=30).json()["chart"]["result"][0]
+        q = node["indicators"]["quote"][0]
+        adj = node["indicators"].get("adjclose") or [{}]
+        close = adj[0].get("adjclose") or q["close"]      # prefer adjusted so the two Yahoo doors are comparable
+        frame = pd.DataFrame({"open": q["open"], "high": q["high"], "low": q["low"],
+                              "close": close, "volume": q["volume"]},
+                             index=pd.to_datetime(node["timestamp"], unit="s", utc=True))
+        frame = frame.dropna(subset=["close"])
+        if len(frame) < 120:
+            print("  yahoo-chart: fewer than 120 bars")
+            return None
+        return _tidy(frame, "yahoo-chart", tz=node["meta"].get("exchangeTimezoneName"))
+    except Exception as exc:
+        print("  yahoo-chart failed:", type(exc).__name__, str(exc)[:90])
+        return None
+
+
+def _stooq_codes(symbol):
+    s = symbol.lower().strip()
+    if s.startswith("^"):
+        cands = [s]
+    elif s.endswith(".ns") or s.endswith(".bo"):
+        root = s.rsplit(".", 1)[0]
+        cands = [root + ".in", root + ".ns", s]
+    elif "." not in s:
+        cands = [s + ".us", s + ".in"]
+    else:
+        cands = [s]
+    out = []
+    for c in cands:
+        if c not in out:
+            out.append(c)
+    return out
+
+
+def fetch_stooq(symbol, start):
+    # route 3: a different vendor. Free CSV, no key. The India/US suffix mapping is a guess,
+    # so each candidate is tried and the one that answers is reported by name.
+    tried = _stooq_codes(symbol)
+    for code in tried:
+        try:
+            txt = requests.get("https://stooq.com/q/d/l/?s=%s&i=d" % quote(code),
+                               headers=HEADERS, timeout=30).text
+            if not txt.lstrip()[:200].lower().startswith("date"):
+                continue
+            raw = pd.read_csv(io.StringIO(txt))
+            if "close" not in [c.lower() for c in raw.columns]:
+                continue
+            raw["date"] = pd.to_datetime(raw["date"], errors="coerce")
+            raw = raw.set_index("date").sort_index()
+            raw = raw[raw.index >= pd.Timestamp(start)]
+            frame = _tidy(raw, "stooq:" + code)
+            if len(frame) >= 120:
+                frame.attrs["stooq_code"] = code
+                return frame
+        except Exception:
+            continue
+    print("  stooq: no CSV for %s (endpoint returned HTML or too few bars)" % tried)
+    return None
+
+
+def fetch_alpha_vantage(symbol, key, start):
+    # route 4: needs a (free) key, so it is opt-in and silent when empty.
+    if not key:
+        return None
+    root = symbol.upper()
+    if not root.startswith("^") and "." in root:
+        root = root.rsplit(".", 1)[0]
+    try:
+        url = ("https://www.alphavantage.co/query?function=TIME_SERIES_DAILY_ADJUSTED"
+               "&outputsize=full&symbol=%s&apikey=%s" % (quote(root), quote(key)))
+        js = requests.get(url, headers=HEADERS, timeout=60).json()
+        if "Time Series (Daily)" not in js:
+            print("  alpha-vantage refused:", str(js.get("Note") or js.get("Information") or js)[:130])
+            return None
+        rows = [(d, float(v["1. open"]), float(v["2. high"]), float(v["3. low"]),
+                 float(v["4. close"]), float(v["6. volume"])) for d, v in js["Time Series (Daily)"].items()]
+        frame = pd.DataFrame(rows, columns=["date"] + OHLC).set_index("date").sort_index()
+        frame = frame[frame.index >= pd.Timestamp(start)]
+        return _tidy(frame, "alpha-vantage") if len(frame) >= 120 else None
+    except Exception as exc:
+        print("  alpha-vantage failed:", type(exc).__name__, str(exc)[:90])
+        return None
+
+
+# %%
+# --- pull all four for one ticker --------------------------------------------
+def gather(symbol):
+    sources = {}
+    for name, fn in [("yahoo-lib", lambda: fetch_yahoo(symbol, START)),
+                     ("yahoo-chart", lambda: fetch_yahoo_chart(symbol, START)),
+                     ("stooq", lambda: fetch_stooq(symbol, START)),
+                     ("alpha-vantage", lambda: fetch_alpha_vantage(symbol, ALPHA_VANTAGE_KEY, START))]:
+        print(" -", name)
+        got = fn()
+        if got is not None:
+            sources[name] = got
+    if not sources:
+        raise RuntimeError("no source returned a usable series for %r. Check the symbol, the network, or set ALPHA_VANTAGE_KEY." % symbol)
+    print("  %d of 4 sources returned data: %s" % (len(sources), ", ".join(sources)))
+    return sources
+
+
+def source_profile(sources):
+    rows = []
+    for name, df in sources.items():
+        rows.append({"source": name,
+                     "bars": len(df),
+                     "first": df.index[0].date(),
+                     "last": df.index[-1].date(),
+                     "last close": round(float(df["close"].iloc[-1]), 4),
+                     "gaps > 4 days": int(pd.Series(df.index).diff().dt.days.gt(4).sum()),
+                     "adjustment": "split+dividend adjusted" if name != "stooq" else "as traded"})
+    return pd.DataFrame(rows).set_index("source")
+
+
+def reconcile(sources):
+    # Two vendors will not agree on 2015 prices: one divides dividends back into the series,
+    # the other prints the tape as traded. That is expected. What has to agree is the recent
+    # window - if the last half-year of bars disagrees, one feed is stale or split-blind and
+    # it gets demoted below the other.
+    names = list(sources)
+    pairs = []
+    for a in range(len(names)):
+        for b in range(a + 1, len(names)):
+            sa, sb = names[a], names[b]
+            j = sources[sa][["close"]].join(sources[sb][["close"]], lsuffix="_a", rsuffix="_b", how="inner")
+            if len(j) < 30:
+                continue
+            dev = (j["close_a"] / j["close_b"] - 1).abs() * 100
+            recent = dev.iloc[-126:]
+            pairs.append({"pair": sa + " vs " + sb,
+                          "common bars": len(j),
+                          "median dev, last 126d %": round(float(recent.median()), 4),
+                          "max dev, last 126d %": round(float(recent.max()), 3),
+                          "max dev, all-time %": round(float(dev.max()), 2),
+                          "verdict": "agree" if recent.max() < 0.6 else "MISMATCH - do not trust either blindly"})
+    note = ""
+    if not pairs:
+        if len(names) == 1:
+            note = "Only one source answered - no cross-check is possible. Treat this series as unverified."
+        else:
+            note = ("Sources %s answered but share fewer than 30 common dates, so they cannot be "
+                    "reconciled. That is a date-alignment problem, not agreement." % names)
+    return pd.DataFrame(pairs), note
+
+
+# %%
+# --- choose the primary, then fill its holes from a donor ---------------------
+# A donor is only allowed to contribute bars the primary is missing, and only after
+# rescaling it onto the primary's adjustment basis using their overlap. Mixing raw and
+# adjusted closes without that step invents a split that never happened.
+def build_frame(sources):
+    PREF = ["yahoo-lib", "yahoo-chart", "alpha-vantage", "stooq"]
+    primary_name = next(n for n in PREF if n in sources)
+    prices = sources[primary_name].copy()
+
+    notes = []
+    for name, df in sources.items():
+        if name == primary_name:
+            continue
+        overlap = prices.index.intersection(df.index)
+        if len(overlap) >= 20:
+            ratio = float((prices.loc[overlap, "close"] / df.loc[overlap, "close"]).median())
+        else:
+            ratio = 1.0
+            notes.append("%s had only %d overlapping bars with the primary, its bars were added unscaled" % (name, len(overlap)))
+        holes = df.index.difference(prices.index)
+        if len(holes) > 0.05 * len(prices):
+            notes.append("%s was refused: it disagrees on %d dates (%.0f%% of the primary), which is a "
+                         "calendar-alignment failure, not missing bars" % (name, len(holes), 100.0 * len(holes) / len(prices)))
+            continue
+        donor = df.loc[holes]
+        donor = donor[(donor["close"] > 0) & donor["high"].notna() & donor["low"].notna()]
+        donor = donor[donor["high"] >= donor["low"]]
+        if len(donor) == 0:
+            continue
+        scaled = donor.copy()
+        for c in ["open", "high", "low", "close"]:
+            scaled[c] = scaled[c] * ratio
+        prices = pd.concat([prices, scaled]).sort_index()
+        notes.append("%s supplied %d missing bar(s), rescaled by %.4f onto %s" % (name, len(donor), ratio, primary_name))
+
+    prices = prices[prices.index >= pd.Timestamp(START)]
+    prices = prices.dropna(subset=["close"])
+    prices = prices[(prices["close"] > 0) & (prices["high"] >= prices["low"])]
+    if "volume" not in prices:
+        prices["volume"] = np.nan
+    return prices, primary_name, notes
+
+
+# %% [markdown]
+# ## 3. Features (no lookahead)
+#
+# Everything below uses bars up to and including day `t` only. The targets are the log
+# returns from `t` to `t+1`, `t+5`, `t+21`. That separation is what keeps the model honest:
+# it never sees the bar it is being asked about. Same builder for every ticker.
+
+# %%
+def build_features(d):
+    x = d.copy()
+    c, o, h, l, v = x["close"], x["open"], x["high"], x["low"], x["volume"]
+    lc = c.shift(1)
+
+    x["ret_1"] = np.log(c / lc)
+    x["ret_3"] = np.log(c / c.shift(3))
+    x["ret_5"] = np.log(c / c.shift(5))
+    x["ret_10"] = np.log(c / c.shift(10))
+    x["vol_10"] = x["ret_1"].rolling(10).std()
+    x["vol_20"] = x["ret_1"].rolling(20).std()
+    x["vol_regime"] = x["vol_10"] / x["vol_20"]
+
+    tr = pd.concat([h - l, (h - lc).abs(), (l - lc).abs()], axis=1).max(axis=1)
+    x["atr_14"] = tr.ewm(alpha=1.0 / 14, adjust=False).mean()
+    x["atr_pct"] = x["atr_14"] / c
+    x["hl_range"] = (h - l) / c
+    x["gap"] = (o - lc) / lc
+    x["close_loc"] = (c - l) / (h - l).replace(0, np.nan)   # where the close sits inside the candle
+
+    sma5, sma20, sma50 = c.rolling(5).mean(), c.rolling(20).mean(), c.rolling(50).mean()
+    x["sma_ratio_5_20"] = sma5 / sma20 - 1.0
+    x["sma_ratio_20_50"] = sma20 / sma50 - 1.0
+    x["close_z_50"] = (c - sma50) / c.rolling(50).std().replace(0, np.nan)
+
+    diff = c - lc
+    run_up = diff.clip(lower=0).ewm(alpha=1.0 / 14, adjust=False).mean()
+    run_dn = (-diff).clip(lower=0).ewm(alpha=1.0 / 14, adjust=False).mean()
+    x["rsi_14"] = 100.0 - 100.0 / (1.0 + run_up / run_dn.replace(0, np.nan))
+
+    vol_z = (v - v.rolling(20).mean()) / v.rolling(20).std().replace(0, np.nan)
+    if float(v.fillna(0).abs().max()) == 0.0:
+        # An index feed reports volume 0 on every bar. Its dispersion is not missing, it is
+        # zero, so read every day as an average one. Left as NaN this would drop every window
+        # and an index could never be trained.
+        vol_z = vol_z.fillna(0.0)
+    x["vol_z"] = vol_z
+    dow = x.index.day_of_week if hasattr(x.index, "day_of_week") else x.index.dayofweek
+    x["dow"] = pd.Series(dow, index=x.index).astype(float)   # day_of_week is the pandas>=2.2 name
+    x["month"] = pd.Series(x.index.month, index=x.index).astype(float)
+    return x
+
+
+FEATURES = ["ret_1", "ret_3", "ret_5", "ret_10", "vol_10", "vol_20", "vol_regime",
+            "atr_pct", "hl_range", "gap", "close_loc", "sma_ratio_5_20", "sma_ratio_20_50",
+            "close_z_50", "rsi_14", "vol_z", "dow", "month"]
+
+# %% [markdown]
+# ## 4. Dataset and the 2-stack LSTM
+#
+# One model per ticker, three outputs: the log return 1, 5 and 21 sessions ahead. Stack 1 is
+# a 96-unit LSTM that returns its sequence, stack 2 is a 48-unit LSTM that collapses it - that
+# is the two stacks, with dropout after each so the epoch budget cannot simply memorise the
+# window.
+#
+# Scaling is fitted on the **train block only** and reused everywhere after it.
+
+# %%
+def make_dataset(frame, n_steps, horizons):
+    arr = frame[FEATURES].to_numpy(dtype=float)
+    closes = frame["close"].to_numpy(dtype=float)
+    dates = frame.index
+    X, Y, D = [], [], []
+    for p in range(n_steps - 1, len(dates)):
+        if p + max(horizons) >= len(dates):
+            break
+        win = arr[p - n_steps + 1: p + 1]
+        if not np.isfinite(win).all():
+            continue
+        X.append(win)
+        Y.append([math.log(closes[p + hh] / closes[p]) for hh in horizons])
+        D.append(dates[p])
+    return np.asarray(X, float), np.asarray(Y, float), pd.DatetimeIndex(D)
+
+
+def scale_windows(fx, a, n_feat):
+    flat = np.nan_to_num(a.astype(float), nan=0.0, posinf=0.0, neginf=0.0).reshape(-1, n_feat)
+    return fx.transform(flat).reshape(a.shape)
+
+
+def build_model(n_steps, n_feat, n_out):
+    inp = keras.Input(shape=(n_steps, n_feat), name="history_window")
+    x = keras.layers.LSTM(96, return_sequences=True, name="lstm_stack_1")(inp)
+    x = keras.layers.Dropout(0.20)(x)
+    x = keras.layers.LSTM(48, name="lstm_stack_2")(x)
+    x = keras.layers.Dropout(0.20)(x)
+    x = keras.layers.Dense(24, activation="relu")(x)
+    out = keras.layers.Dense(n_out, activation="linear", name="log_return_1_5_21")(x)
+    m = keras.Model(inp, out, name="stacked_lstm_forecaster")
+    # lr 1e-3 is measured, not guessed: 2e-3 reached the same epoch-1 optimum but then diverged further.
+    m.compile(optimizer=keras.optimizers.Adam(learning_rate=1e-3), loss=keras.losses.Huber(delta=1.0))
+    return m
+
+
+def epoch_audit(hist, best_i, hit_ceiling):
+    # Three points on the curve that just ran: the undertrained end, the epoch validation
+    # actually chose, and where the run stopped. Re-keyed by stage because the optimum can be
+    # epoch 1, in which case the "undertrained" row and the chosen row are the same epoch.
+    epochs_optimal = best_i + 1
+    ref_under = 1 if best_i > 0 else min(2, len(hist) - 1)
+    table = pd.DataFrame([
+        {"stage": "undertrained end", "epoch": ref_under,
+         "train_loss": hist["loss"].iloc[ref_under - 1], "val_loss": hist["val_loss"].iloc[ref_under - 1],
+         "note": "before the chosen epoch the curve had not bottomed out" if best_i > 0
+                 else "the minimum is the FIRST epoch, so there is no undertrained region left to point at"},
+        {"stage": "OPTIMAL (chosen)", "epoch": epochs_optimal,
+         "train_loss": hist["loss"].iloc[best_i], "val_loss": hist["val_loss"].iloc[best_i],
+         "note": "lowest validation loss of the run; these are the weights in use"},
+        {"stage": "overtrained end", "epoch": len(hist),
+         "train_loss": hist["loss"].iloc[-1], "val_loss": hist["val_loss"].iloc[-1],
+         "note": "where the run stopped: training kept improving, validating did not"},
+    ]).set_index("stage")
+    return table, epochs_optimal, ref_under
+
+
+def epoch_verdict_lines(hist, best_i, epochs_optimal, hit_ceiling):
+    up_after = 100 * (hist["val_loss"].iloc[-1] / hist["val_loss"].iloc[best_i] - 1)
+    depth = hist["val_loss"].iloc[0] / max(hist["val_loss"].iloc[best_i], 1e-12)
+    out = []
+    if hit_ceiling:
+        out.append("VERDICT: still UNDERTRAINED - validation was falling when the %d-epoch ceiling stopped it. "
+                   "Re-run with LSTM_MAX_EPOCHS=%d." % (MAX_EPOCHS, MAX_EPOCHS + 200))
+    elif best_i == 0:
+        out.append("VERDICT: DEGENERATE CURVE - epoch 1 is the best this model ever gets and validation only "
+                   "worsens after it. There is no valley to sit in, so no epoch count can be called optimal.")
+        out.append("Why: the best available forecast of a one-day return is very close to zero, and an "
+                   "almost-untrained network already outputs near-zero. Every further epoch can only add error. "
+                   "The binding limit here is the absence of a learnable signal, not the number of epochs.")
+    elif depth < 1.10:
+        out.append("VERDICT: FLAT - validation improved only %.1f%% from epoch 1 to its minimum, so the curve has "
+                   "no real valley and epoch %d is close to a coin toss." % (100 * (depth - 1), epochs_optimal))
+    else:
+        out.append("VERDICT: OPTIMAL EPOCH = %d of %d run. Validation loss fell %.2fx to reach it and then rose "
+                   "%.2fx again, so %d sits genuinely between under- and over-training rather than at either edge."
+                   % (epochs_optimal, len(hist), depth, 1 + up_after / 100, epochs_optimal))
+    dt = 100 * (1 - hist["loss"].iloc[-1] / hist["loss"].iloc[best_i])
+    out.append("Past the chosen epoch: train loss fell %.1f%% more while validation loss rose %.1f%%. "
+               "That divergence - not the train loss itself - is what memorisation looks like." % (dt, up_after))
+    return out
+
+
+# %%
+from sklearn.preprocessing import StandardScaler
+from tensorflow import keras
+
+# %% [markdown]
+# ## 5. How many epochs is *optimal*?
+#
+# Not a guess, and not one number for the whole array. Training runs to `MAX_EPOCHS` with
+# `EarlyStopping(patience=PATIENCE, restore_best_weights=True)` watching **validation** loss,
+# so the ceiling is only a ceiling, and each ticker gets its own stopping point. The audit in
+# section 7 then names three points on each curve:
+#
+# - **undertrained** - epoch 1, both losses still falling.
+# - **optimal** - the epoch with the lowest validation loss; those weights are restored.
+# - **overtrained** - the last epoch reached: train loss still dropping, validation loss rising.
+#
+# If validation is still falling when the run hits the ceiling, that ticker is *still*
+# undertrained and the audit says so instead of pretending the ceiling was the choice.
+
+# %%
+def mad_sigma(a):
+    return float(1.4826 * np.median(np.abs(a - np.median(a))))
+
+
+def horizon_metrics(y_true, y_pred, sigma, j, horizons):
+    a, p = y_true[:, j], y_pred[:, j]
+    if len(a) < 10:
+        return None
+    mae = float(np.mean(np.abs(a - p))) * 100
+    naive = float(np.mean(np.abs(a))) * 100
+    hits = int(np.sum(np.sign(a) == np.sign(p)))
+    n = len(a)
+    zstat = (hits - 0.5 * n) / 0.5 * 1.0 / math.sqrt(n)
+    pval = 2 * (1 - 0.5 * (1 + math.erf(abs(zstat) / math.sqrt(2))))
+    return {"horizon": hlabel(horizons[j]),
+            "test bars": n,
+            "MAE %": round(mae, 3),
+            "persistence MAE %": round(naive, 3),
+            "error skill vs persistence": round(1 - mae / naive, 3),
+            "RMSE %": round(float(np.sqrt(np.mean((a - p) ** 2))) * 100, 3),
+            "directional accuracy": round(hits / n, 3),
+            "p vs coin flip": round(pval, 3),
+            "base rate up": round(float(np.mean(a > 0)), 3),
+            "corr": round(float(np.corrcoef(a, p)[0, 1]), 3) if float(np.std(p)) > 0 else 0.0,
+            "1-sigma band %": round(float(sigma[j]) * 100, 3)}
+
+
+def run_backtest(y_true, y_pred, horizon, horizons, cost_pct):
+    # Sample every horizon-th bar only. y_true[:, j] already holds the return from t to t+h,
+    # so summing h consecutive rows would count the same days h times over and inflate
+    # every number by roughly the horizon.
+    j = horizons.index(horizon)
+    a, p = y_true[:, j], y_pred[:, j]
+    steps = int(np.floor((len(a) - horizon) / horizon)) + 1
+    if steps < 5:
+        return None
+    sel = np.arange(0, steps * horizon, horizon)
+    thr = math.log(1 + cost_pct / 100)
+    base, strat, longs = [], [], 0
+    for i in sel:
+        base.append(float(a[i]))
+        if p[i] > thr:
+            strat.append(float(a[i]) - 2 * cost_pct / 100)
+            longs += 1
+        else:
+            strat.append(0.0)
+    s, b = np.cumsum(strat), np.cumsum(base)
+    return {"horizon": hlabel(horizon),
+            "rebalances": steps,
+            "times it said hold a position": "%d/%d" % (longs, steps),
+            "strategy return %": round((math.exp(s[-1]) - 1) * 100, 2),
+            "buy & hold return %": round((math.exp(b[-1]) - 1) * 100, 2),
+            "strategy max drawdown %": round((math.exp(min(s - np.maximum.accumulate(s))) - 1) * 100, 2),
+            "beats buy & hold": "YES" if s[-1] > b[-1] else "no"}
+
+
+def future_dates(symbol, last, n):
+    try:
+        import yfinance as yf
+        cal = yf.Ticker(symbol).calendar
+        if isinstance(cal, dict):
+            cal = cal.get("exchange_dates") or cal.get("dates") or []
+        ds = pd.DatetimeIndex(pd.to_datetime(list(cal))) if len(cal) else pd.DatetimeIndex([])
+        ds = _naive(ds)
+        ds = ds[ds > last]
+        if len(ds) >= n:
+            return list(ds[:n]), "exchange calendar (holidays applied)"
+    except Exception:
+        pass
+    out, d = [], last
+    while len(out) < n:
+        d = pd.Timestamp(np.busday_offset(np.datetime64(d.date(), "D"), 1, roll="forward"))
+        out.append(d)
+    return out, "weekdays only (exchange holidays NOT applied)"
+
+
+# %%
+# --- the recommendation -------------------------------------------------------
+# A forecast is not a trade. A trade has to beat costs by more than the noise around the
+# forecast, so the band is compared to the cost line and not to the point estimate.
+COST = ROUND_TRIP_COST_PCT
+
+
+def verdict(ret_pct, sig_pct, has_edge):
+    # has_edge comes from held-out data, not from the forecast itself: a signal the model
+    # cannot prove out of sample is reported as HOLD even when the numbers point up.
+    lo_b, hi_b = ret_pct - Z * sig_pct, ret_pct + Z * sig_pct
+    if not has_edge:
+        return "HOLD - model has no out-of-sample edge at this horizon"
+    if lo_b > COST:
+        return "BUY - confident (whole band clears costs)"
+    if hi_b < -COST:
+        return "SELL / EXIT - confident (whole band clears costs)"
+    if ret_pct > COST:
+        return "BUY - weak (edge sits inside the noise)"
+    if ret_pct < -COST:
+        return "TRIM / DO NOT ADD - weak"
+    return "HOLD - expected move does not cover a round trip"
+
+# %% [markdown]
+# ## 6. The per-ticker pipeline, then the array
+#
+# One call per ticker: fetch -> reconcile -> features -> split -> fit with early stopping ->
+# score the untouched test block -> roll the 1-session head forward -> verdict. It returns
+# everything sections 7 to 10 need to draw, so no ticker's chart can be built from another
+# ticker's numbers.
+
+# %%
+def run_ticker(symbol):
+    print("sources for %s:" % symbol)
+    sources = gather(symbol)
+    profile = source_profile(sources)
+    recon, recon_note = reconcile(sources)
+    prices, primary_name, fill_notes = build_frame(sources)
+    print("  training frame: %d bars, %s -> %s | primary source = %s"
+          % (len(prices), prices.index[0].date(), prices.index[-1].date(), primary_name))
+
+    feat = build_features(prices)
+    X_all, Y_all, D_all = make_dataset(feat, N_STEPS, HORIZONS)
+    n_tr = int(len(X_all) * TRAIN_FRAC)
+    n_va = int(len(X_all) * (TRAIN_FRAC + VAL_FRAC))
+    X_tr, X_va, X_te = X_all[:n_tr], X_all[n_tr:n_va], X_all[n_va:]
+    Y_tr, Y_va, Y_te = Y_all[:n_tr], Y_all[n_tr:n_va], Y_all[n_va:]
+    D_tr, D_va, D_te = D_all[:n_tr], D_all[n_tr:n_va], D_all[n_va:]
+    print("  samples:", X_all.shape, "| train %d ending %s | val %d | TEST %d starting %s"
+          % (len(X_tr), D_tr[-1].date() if len(X_tr) else "-", len(X_va), len(X_te),
+             D_te[0].date() if len(X_te) else "-"))
+    if min(len(X_tr), len(X_te)) < 40 or len(X_va) < 20:
+        raise RuntimeError("too few usable windows to fit and test (train %d / val %d / test %d) - "
+                           "history is short, sparse or full of non-finite features"
+                           % (len(X_tr), len(X_va), len(X_te)))
+
+    n_feat = X_all.shape[2]
+    keras.utils.set_random_seed(SEED)
+    fx = StandardScaler().fit(X_tr.reshape(-1, n_feat))
+    fy = StandardScaler().fit(Y_tr)
+
+    def sx(a):
+        return scale_windows(fx, a, n_feat)
+
+    model = build_model(N_STEPS, n_feat, len(HORIZONS))
+    callbacks = [keras.callbacks.EarlyStopping(monitor="val_loss", patience=PATIENCE,
+                                              restore_best_weights=True, verbose=0),
+                 keras.callbacks.ReduceLROnPlateau(monitor="val_loss", factor=0.5, patience=8,
+                                                   min_delta=1e-5, min_lr=1e-5, verbose=0)]
+    t0 = time.time()
+    fit = model.fit(sx(X_tr), fy.transform(Y_tr), batch_size=BATCH, epochs=MAX_EPOCHS,
+                    validation_data=(sx(X_va), fy.transform(Y_va)),
+                    callbacks=callbacks, verbose=0, shuffle=False)
+    hist = pd.DataFrame(fit.history)
+    print("  fitted in %.0fs, stopped after %d epoch(s) of a %d ceiling"
+          % (time.time() - t0, len(hist), MAX_EPOCHS))
+
+    best_i = int(hist["val_loss"].idxmin())
+    audit, epochs_optimal, ref_under = epoch_audit(hist, best_i, len(hist) >= MAX_EPOCHS)
+
+    # --- score the test block, which nothing above ever touched ---------------
+    P_va = fy.inverse_transform(model.predict(sx(X_va), verbose=0))
+    P_te = fy.inverse_transform(model.predict(sx(X_te), verbose=0))
+    SIGMA = np.array([mad_sigma(P_va[:, j] - Y_va[:, j]) for j in range(len(HORIZONS))])
+    report = pd.DataFrame([m for m in (horizon_metrics(Y_te, P_te, SIGMA, j, HORIZONS)
+                                       for j in range(len(HORIZONS))) if m]).set_index("horizon")
+    if not len(report):
+        raise RuntimeError("test block produced no scored horizon (%d bars) - raise START or lower N_STEPS" % len(Y_te))
+    edge = {}
+    for j, hh in enumerate(HORIZONS):
+        lab = hlabel(hh)
+        if lab not in report.index:
+            edge[hh] = False        # too few test bars to score this horizon: no edge, by definition
+            continue
+        row = report.loc[lab]
+        edge[hh] = bool(row["directional accuracy"] > 0.5 and row["error skill vs persistence"] > 0
+                        and row["p vs coin flip"] < 0.10)
+    bt = pd.DataFrame([m for m in (run_backtest(Y_te, P_te, h, HORIZONS, ROUND_TRIP_COST_PCT)
+                                   for h in HORIZONS) if m]).set_index("horizon")
+
+    # --- roll the 1-session head forward --------------------------------------
+    n_proj = max(HORIZONS + [max(k for _, k in CASES)])
+    data = prices.copy()
+    med_vol = float(np.nanmedian(data["volume"].to_numpy(dtype=float)))
+    fdates, cal_note = future_dates(symbol, data.index[-1], n_proj)
+    proj, heads = [], []
+    for s in range(n_proj):
+        arr = build_features(data)[FEATURES].to_numpy(float)
+        win = arr[-N_STEPS:][None, ...]
+        pred = fy.inverse_transform(model.predict(sx(win), verbose=0))[0]
+        last_c = float(data["close"].iloc[-1])
+        nxt = last_c * math.exp(float(pred[0]))
+        proj.append(nxt)
+        heads.append(pred)
+        bar = pd.DataFrame({"open": [last_c], "high": [max(last_c, nxt)], "low": [min(last_c, nxt)],
+                            "close": [nxt], "volume": [med_vol]}, index=[fdates[s]])
+        data = pd.concat([data, bar])
+    proj = np.array(proj)
+    proj_heads = np.array(heads)
+    band = np.array([SIGMA[0] * math.sqrt(k) for k in range(1, n_proj + 1)])
+    lo, hi = proj * np.exp(-Z * band), proj * np.exp(Z * band)
+    last_close = float(prices["close"].iloc[-1])
+    direct = {hh: last_close * math.exp(float(proj_heads[0][j])) for j, hh in enumerate(HORIZONS)}
+
+    rows = []
+    for label, k in CASES:
+        ref_h = k if k in HORIZONS else 1
+        ret_path = (float(proj[k - 1]) / last_close - 1) * 100
+        ret_head = (direct[k] / last_close - 1) * 100 if k in HORIZONS else np.nan
+        sig = float(SIGMA[HORIZONS.index(k)]) * 100 if k in HORIZONS else float(SIGMA[0]) * math.sqrt(k) * 100
+        rows.append({"horizon": label,
+                     "ticker": symbol,
+                     "target date": fdates[k - 1].date(),
+                     "forecast close": round(float(proj[k - 1]), 2),
+                     "forecast move % (path)": round(ret_path, 2),
+                     "direct head %": None if np.isnan(ret_head) else round(ret_head, 2),
+                     "+/-1 sigma %": round(sig, 2),
+                     "cost of a round trip %": COST,
+                     "raw signal, gate ignored": verdict(ret_path, sig, True),
+                     "recommendation": verdict(ret_path, sig, edge.get(ref_h, False))})
+    rec = pd.DataFrame(rows).set_index("horizon")
+
+    return {"ticker": symbol, "sources": sources, "profile": profile, "recon": recon,
+            "recon_note": recon_note, "fill_notes": fill_notes, "primary": primary_name,
+            "prices": prices, "feat": feat, "n_samples": len(X_all), "n_test": len(X_te),
+            "test_start": D_te[0] if len(D_te) else None, "n_feat": n_feat,
+            "model": model, "hist": hist, "audit": audit, "best_i": best_i,
+            "epochs_optimal": epochs_optimal, "hit_ceiling": len(hist) >= MAX_EPOCHS,
+            "report": report, "bt": bt, "edge": edge, "SIGMA": SIGMA,
+            "proj": proj, "lo": lo, "hi": hi, "fdates": fdates, "direct": direct,
+            "n_proj": n_proj, "cal_note": cal_note, "last_close": last_close,
+            "rows": rows, "rec": rec,
+            "whole_move": (prices["close"].iloc[-1] / prices["close"].iloc[0] - 1) * 100,
+            "worst_day": float(feat["ret_1"].min()) * 100, "best_day": float(feat["ret_1"].max()) * 100,
+            "med_move": float(feat["ret_1"].abs().median()) * 100,
+            "n_sources": len(sources)}
+
+
+# %%
+# --- the array ----------------------------------------------------------------
+RESULTS = []
+FAILED = {}
+for idx, sym in enumerate(TICKERS):
+    print("\n" + "=" * 92)
+    print("TICKER %d of %d : %s" % (idx + 1, len(TICKERS), sym))
+    print("=" * 92)
+    try:
+        RESULTS.append(run_ticker(sym))
+    except Exception as exc:
+        # A ticker that cannot be fetched or fitted gets named, not silently dropped. But if
+        # the FIRST one fails the run stops, because that is far more likely to be a broken
+        # pipeline or a dead network than one bad symbol.
+        FAILED[sym] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+        print("%s FAILED -> %s" % (sym, FAILED[sym]))
+        if not RESULTS:
+            raise
+print("\n" + "=" * 92)
+print("%d of %d tickers fitted: %s" % (len(RESULTS), len(TICKERS), ", ".join(r["ticker"] for r in RESULTS)))
+if FAILED:
+    print("not fitted:", "; ".join("%s (%s)" % (k, v) for k, v in FAILED.items()))
+
+# %% [markdown]
+# ## 7. Per-ticker visual: the data the model saw
+#
+# One three-panel figure per ticker: the frame after reconciliation, its annualised realised
+# volatility, and the RSI feature. The tables above each figure are that ticker's own source
+# profile and pairwise divergence - two tickers agreeing tells you nothing about a third.
+
+# %%
+for r in RESULTS:
+    print("\n" + "#" * 92)
+    print("### %s   |   %d source(s) answered, primary = %s" % (r["ticker"], r["n_sources"], r["primary"]))
+    print("#" * 92)
+    display(r["profile"])
+    if r["recon_note"]:
+        print(r["recon_note"])
+    if len(r["recon"]):
+        display(r["recon"])
+    print(" | ".join(r["fill_notes"]) if r["fill_notes"]
+          else "Primary series needed no gap filling and no other source contributed bars.")
+
+    fig, ax = plt.subplots(3, 1, figsize=(12.5, 8.5), sharex=True)
+    ax[0].plot(r["prices"].index, r["prices"]["close"], lw=1.1, label="close (%s)" % r["primary"])
+    ax[0].plot(r["prices"].index, r["prices"]["close"].rolling(50).mean(), lw=1, ls="--", label="SMA50")
+    ax[0].set_title("%s - the frame its own LSTM trains on (last bar %s)"
+                    % (r["ticker"], r["prices"].index[-1].date()))
+    ax[0].legend()
+    ax[1].plot(r["feat"].index, r["feat"]["vol_20"] * math.sqrt(252) * 100, lw=1, color="tab:orange")
+    ax[1].set_title("annualised realised volatility (20d, %)")
+    ax[2].plot(r["feat"].index, r["feat"]["rsi_14"], lw=0.9, color="tab:green")
+    ax[2].axhline(70, color="grey", lw=0.6)
+    ax[2].axhline(30, color="grey", lw=0.6)
+    ax[2].set_title("RSI-14 feature")
+    plt.tight_layout()
+    plt.show()
+    print("whole-sample move: %.1f%% | worst day %.2f%% | best day %.2f%% | median |1d move| %.2f%%"
+          % (r["whole_move"], r["worst_day"], r["best_day"], r["med_move"]))
+
+# %% [markdown]
+# ## 8. Per-ticker visual: the epoch choice
+#
+# Same audit for every ticker, different answer per ticker - a stock with a real learnable
+# drift should stop in the middle of its curve, and one with none should stop at epoch 1.
+# The star marks the epoch validation chose; those are the restored weights in use.
+
+# %%
+for r in RESULTS:
+    print("\n" + "#" * 92)
+    print("### %s   |   chosen epoch %d of %d run" % (r["ticker"], r["epochs_optimal"], len(r["hist"])))
+    print("#" * 92)
+    display(r["audit"].round(5))
+    hist = r["hist"]
+    best_i = r["best_i"]
+
+    fig, ax = plt.subplots(1, 2, figsize=(13, 4.2))
+    ax[0].plot(hist["loss"], label="train")
+    ax[0].plot(hist["val_loss"], label="validation")
+    ax[0].axvline(best_i, color="k", ls="--", lw=1, label="chosen: epoch %d" % r["epochs_optimal"])
+    ax[0].axvspan(0, best_i, color="tab:blue", alpha=0.07)
+    ax[0].axvspan(best_i, max(best_i + 1, len(hist) - 1), color="tab:red", alpha=0.07)
+    ax[0].set_xlabel("epoch")
+    ax[0].set_ylabel("Huber loss (scaled returns)")
+    ax[0].set_title("%s - blue = undertrained, red = overtrained" % r["ticker"])
+    ax[0].legend()
+    ax[1].plot(hist["loss"], hist["val_loss"], "-o", ms=2, lw=0.8)
+    ax[1].plot([hist["loss"].iloc[best_i]], [hist["val_loss"].iloc[best_i]], "k*", ms=16, label="optimal")
+    ax[1].invert_xaxis()
+    ax[1].set_xlabel("train loss (better to the right)")
+    ax[1].set_ylabel("val loss")
+    ax[1].set_title("validation picks the epoch, never train loss")
+    ax[1].legend()
+    plt.tight_layout()
+    plt.show()
+
+    for line in epoch_verdict_lines(hist, best_i, r["epochs_optimal"], r["hit_ceiling"]):
+        print(line)
+
+# %% [markdown]
+# ## 9. Per-ticker visual: evaluation on data that ticker's model never touched
+#
+# The test block is the last 15% of that ticker's own history: never used for fitting, never
+# used to pick its epoch. Two questions get numbers instead of vibes:
+#
+# 1. Is the error better than the dumb answer ("tomorrow's return is zero, i.e. persistence")?
+# 2. Is the *direction* better than a coin flip, by enough to survive a binomial test?
+
+# %%
+for r in RESULTS:
+    print("\n" + "#" * 92)
+    print("### %s   |   %d test bars from %s" % (r["ticker"], r["n_test"],
+                                                 r["test_start"].date() if r["test_start"] is not None else "-"))
+    print("#" * 92)
+    display(r["report"])
+    print("usable out-of-sample edge:", {hlabel(k): ("YES" if v else "no") for k, v in r["edge"].items()})
+    if not any(r["edge"].values()):
+        print("NOTE: this ticker's model does not beat a coin flip out of sample. Its recommendation is still "
+              "produced below, but the honest action is HOLD. For daily prices that is the normal result, "
+              "not a bug in this notebook.")
+    if len(r["bt"]):
+        display(r["bt"])
+        flat = r["bt"]["times it said hold a position"].str.split("/").str[0].astype(int).sum()
+        total = sum(int(x.split("/")[1]) for x in r["bt"]["times it said hold a position"])
+        print("One ticker, one window, costs counted on entry and exit. Out-of-sample but a single path - not a promise.")
+        print("Its signal was flat for %d of %d decisions, so a winning row here mostly means 'did not lose', not 'made money'."
+              % (total - flat, total))
+
+# %% [markdown]
+# ## 10. Per-ticker visual: forecast and recommendation
+#
+# The 1-session head is rolled forward: each predicted close becomes a new bar, the whole
+# feature block is recomputed, then the next step is taken. That is what lets the projection
+# react - a forecast rally lifts RSI and the rolling means, which the model then sees.
+# The 5 and 21-session heads are read directly from that ticker's **last real bar** and plotted
+# against the path as an independent check on the compounding.
+
+# %%
+for r in RESULTS:
+    print("\n" + "#" * 92)
+    print("### %s   |   last close %s on %s" % (r["ticker"], _money(r["last_close"]),
+                                                 r["prices"].index[-1].date()))
+    print("#" * 92)
+    print("rolled path vs direct heads (from %s), forecast dates use the %s:"
+          % (r["prices"].index[-1].date(), r["cal_note"]))
+    for hh in HORIZONS:
+        if hh - 1 < r["n_proj"] and hh in r["direct"]:
+            print("  %2d sessions: path %10s | direct head %10s | gap %.2f%%"
+                  % (hh, _money(r["proj"][hh - 1]), _money(r["direct"][hh]),
+                     100 * (r["proj"][hh - 1] / r["direct"][hh] - 1)))
+
+    fig, ax = plt.subplots(figsize=(13, 5.5))
+    tail = r["prices"]["close"].tail(180)
+    ax.plot(tail.index, tail.values, color="k", lw=1.2, label="actual close")
+    ax.plot(r["fdates"], r["proj"], color="tab:red", lw=1.6, marker="o", ms=3,
+            label="LSTM rolled forward, 1-session head")
+    ax.fill_between(r["fdates"], r["lo"], r["hi"], color="tab:red", alpha=0.18,
+                    label="%.0f%% uncertainty band" % (100 * (2 * 0.5 * (1 + math.erf(Z / math.sqrt(2))) - 1)))
+    for hh, mk in [(1, "s"), (5, "^"), (21, "D")]:
+        if hh in r["direct"] and hh - 1 < r["n_proj"]:
+            ax.scatter([r["fdates"][hh - 1]], [r["direct"][hh]], s=80, marker=mk, zorder=5,
+                       label="direct %d-session head" % hh)
+    ax.axvline(r["prices"].index[-1], color="grey", ls="--", lw=1)
+    ax.set_title("%s - last real bar %s, forecast %s to %s"
+                 % (r["ticker"], r["prices"].index[-1].date(), r["fdates"][0].date(), r["fdates"][-1].date()))
+    ax.legend(loc="best", fontsize=8)
+    plt.tight_layout()
+    plt.show()
+
+    display(r["rec"])
+
+    print("RECOMMENDATION | %s | as of %s close %s | prices from %s"
+          % (r["ticker"], r["prices"].index[-1].date(), _money(r["last_close"]), r["primary"]))
+    for row in r["rows"]:
+        print("\n%s   ->   %s" % (row["horizon"], row["target date"]))
+        print("   %s  to  %s   =  %+.2f%%   (band +/-%.2f%%, a round trip costs %.2f%%)"
+              % (_money(r["last_close"]), _money(row["forecast close"]),
+                 row["forecast move % (path)"], row["+/-1 sigma %"], row["cost of a round trip %"]))
+        head_txt = "not trained at this exact horizon - path only" if row["direct head %"] is None else ("%+.2f%%" % row["direct head %"])
+        print("   direct head at the same horizon:", head_txt)
+        print("   ACTION:", row["recommendation"])
+        if row["raw signal, gate ignored"] != row["recommendation"]:
+            print("   Without the out-of-sample gate the same numbers would have said:", row["raw signal, gate ignored"])
+    print("")
+
+# %% [markdown]
+# ## 11. All tickers side by side
+#
+# One table and two charts for the whole array. The forecast chart is drawn in **percent from
+# each ticker's own last close**, not in price, because a 3% move on a 1,400 rupee stock and a
+# 3% move on a 180-dollar stock are the same decision even though their axes are not.
+
+# %%
+summary_rows = []
+for r in RESULTS:
+    rep = r["report"]
+
+    def look(r=r, col=None, hh=None):
+        lab = hlabel(hh)
+        return float(rep.loc[lab, col]) if lab in rep.index else np.nan
+
+    calls = {row["horizon"]: row["recommendation"].split(" -")[0] for row in r["rows"]}
+    summary_rows.append({"ticker": r["ticker"],
+                         "status": "ok",
+                         "sources": "%d/4" % r["n_sources"],
+                         "primary": r["primary"],
+                         "bars": len(r["prices"]),
+                         "last close": round(r["last_close"], 2),
+                         "median |1d| %": round(r["med_move"], 2),
+                         "epoch chosen": r["epochs_optimal"],
+                         "epochs run": len(r["hist"]),
+                         "DA 1s": look(col="directional accuracy", hh=1),
+                         "skill 1s": look(col="error skill vs persistence", hh=1),
+                         "edge 1s/5s/21s": "%d/%d/%d" % (int(r["edge"].get(1, False)),
+                                                        int(r["edge"].get(5, False)),
+                                                        int(r["edge"].get(21, False))),
+                         "call +1d": calls.get("Tomorrow (1 session)", "-"),
+                         "call +3d": calls.get("Next days (3 sessions)", "-"),
+                         "call +1w": calls.get("Next week (5 sessions)", "-"),
+                         "call +1m": calls.get("Next month (21 sessions)", "-")})
+for sym, why in FAILED.items():
+    summary_rows.append({"ticker": sym, "status": "FAILED - " + why, "sources": "-", "primary": "-"})
+summary = pd.DataFrame(summary_rows).set_index("ticker")
+# A failed ticker leaves NaN in those columns, which would otherwise print "2931.0" bars.
+for c in ["bars", "epoch chosen", "epochs run"]:
+    summary[c] = summary[c].astype("Int64")
+display(summary)
+
+n_hold = int((summary[["call +1d", "call +3d", "call +1w", "call +1m"]].apply(
+    lambda col: col.fillna("").str.startswith("HOLD")).all(axis=1)).sum()) if "call +1d" in summary else 0
+print("%d of %d fitted tickers say HOLD at all four horizons. That is the usual answer, and it is an answer: "
+      "the gate is an out-of-sample test, not a preference for doing nothing."
+      % (n_hold, len(RESULTS)))
+
+# %%
+fig, axes = plt.subplots(2, 1, figsize=(13, 10))
+cyc = plt.colormaps["tab10"]        # plt.get_cmap() was removed in matplotlib 3.9
+
+ax = axes[0]
+for i, r in enumerate(RESULTS):
+    pct = 100 * (r["proj"] / r["last_close"] - 1)
+    x = np.arange(1, r["n_proj"] + 1)
+    lo_pct = 100 * (r["lo"] / r["last_close"] - 1)
+    hi_pct = 100 * (r["hi"] / r["last_close"] - 1)
+    col = cyc(i % 10)
+    ax.plot(x, pct, lw=1.8, color=col, marker="o", ms=3, label=r["ticker"])
+    ax.fill_between(x, lo_pct, hi_pct, color=col, alpha=0.12)
+ax.axhline(0, color="k", lw=0.8)
+ax.axhline(COST, color="grey", ls="--", lw=0.8)
+ax.axhline(-COST, color="grey", ls="--", lw=0.8)
+ax.set_xlabel("sessions ahead of that ticker's last real bar")
+ax.set_ylabel("forecast move % from its own last close")
+ax.set_title("Every ticker's rolled-forward path, normalised to its own last close (bands = Z=%.2f sigma)" % Z)
+ax.legend(loc="best", fontsize=8, ncol=2)
+
+ax = axes[1]
+w = 0.2
+short = ["+1d", "+3d", "+1w", "+1m"]
+for i, r in enumerate(RESULTS):
+    for j, row in enumerate(r["rows"]):
+        val = float(row["forecast move % (path)"])
+        err = Z * float(row["+/-1 sigma %"])
+        col = cyc(i % 10)
+        acts = row["recommendation"].startswith(("BUY", "SELL", "TRIM"))
+        ax.bar(i + (j - 1.5) * w, val, w * 0.9, color=col, alpha=1.0 if acts else 0.45,
+               edgecolor="k" if acts else col, lw=1.0)
+        ax.errorbar(i + (j - 1.5) * w, val, yerr=err, fmt="none", ecolor="k", capsize=2, lw=0.9)
+ax.axhline(COST, color="grey", ls="--", lw=0.8)
+ax.axhline(-COST, color="grey", ls="--", lw=0.8)
+ax.axhline(0, color="k", lw=0.8)
+ax.set_xticks(range(len(RESULTS)))
+ax.set_xticklabels([r["ticker"] for r in RESULTS], fontsize=9)
+ax.set_ylabel("forecast move %")
+ax.set_title("Forecast by horizon: grouped bars left to right are %s. "
+             "Solid with a black edge = the gate cleared costs, faded = it did not." % ", ".join(short))
+plt.tight_layout()
+plt.show()
+print("Read the second panel against the dashed cost lines, not against zero: a bar has to clear %.2f%% "
+      "with its lower edge before acting beats doing nothing." % COST)
+
+# %%
+# --- one verdict per ticker, in array order ----------------------------------
+print("=" * 92)
+print("RECOMMENDATION SUMMARY | %d tickers | a round trip costs %.2f%%" % (len(RESULTS), COST))
+print("=" * 92)
+for r in RESULTS:
+    print("\n%s   last close %s   (%d bars, %d source(s), epoch %d of %d)"
+          % (r["ticker"], _money(r["last_close"]), len(r["prices"]), r["n_sources"],
+             r["epochs_optimal"], len(r["hist"])))
+    for row in r["rows"]:
+        print("   %-26s %s   %+.2f%%  band +/-%.2f%%  ->  %s"
+              % (row["horizon"], row["target date"], row["forecast move % (path)"],
+                 row["+/-1 sigma %"], row["recommendation"]))
+    n_action = sum(1 for row in r["rows"] if row["recommendation"].startswith(("BUY", "SELL", "TRIM")))
+    gaps = [abs(row["forecast move % (path)"] - row["direct head %"]) for row in r["rows"]
+            if row["direct head %"] is not None]
+    worst_gap = max(gaps) if gaps else 0.0
+    print("   %d of %d horizons cleared the cost-and-noise bar | path vs direct-head disagreement max %.2fpp -> %s"
+          % (n_action, len(r["rows"]), worst_gap,
+             "consistent" if worst_gap < 1.0 else "the roll-forward is compounding its own error; trust the direct heads more"))
+    print("   Summary verdict:", "act on the rows marked confident only" if n_action else
+          "HOLD across every horizon - no edge that survives costs")
+for sym, why in FAILED.items():
+    print("\n%s   NOT ANALYSED - %s" % (sym, why))
+print("\nModel: 2-stack LSTM 96/48 per ticker | %d features per window | seed %d shared across tickers"
+      % (RESULTS[0]["n_feat"] if RESULTS else 0, SEED))
+print("Prices are dividend/split ADJUSTED, so they match a broker screen only at the newest bar. "
+      "Every forecast number above is on that adjusted basis.")
+
+# %%
+# --- keep the artifacts, one set per ticker -----------------------------------
+for r in RESULTS:
+    safe = _slug(r["ticker"])
+    model_path = os.path.join(OUT_DIR, "%s_lstm.keras" % safe)
+    r["model"].save(model_path)
+    fc = pd.DataFrame({"ticker": r["ticker"], "date": r["fdates"], "forecast_close": r["proj"],
+                       "lo": r["lo"], "hi": r["hi"],
+                       "move_pct_from_last": 100 * (r["proj"] / r["last_close"] - 1)})
+    fc.to_csv(os.path.join(OUT_DIR, "%s_forecast.csv" % safe), index=False)
+    r["prices"].to_csv(os.path.join(OUT_DIR, "%s_prices.csv" % safe))
+    pd.DataFrame(r["rows"]).to_csv(os.path.join(OUT_DIR, "%s_recommendation.csv" % safe), index=False)
+    print("%-14s -> model, forecast, prices, recommendation (%d files)" % (r["ticker"], 4))
+
+all_paths = pd.concat([pd.DataFrame({"ticker": r["ticker"], "date": r["fdates"],
+                                     "forecast_close": r["proj"],
+                                     "move_pct": 100 * (r["proj"] / r["last_close"] - 1)})
+                       for r in RESULTS], ignore_index=True)
+paths_path = os.path.join(OUT_DIR, "all_tickers_forecast_paths.csv")
+all_paths.to_csv(paths_path, index=False)
+summary_path = os.path.join(OUT_DIR, "all_tickers_summary.csv")
+summary.to_csv(summary_path)
+print("all paths ->", paths_path)
+print("summary   ->", summary_path)
+print("\nAnother array: edit TICKERS in the Configuration cell, or run the batch file with "
+      "LSTM_TICKERS=\"AAPL,RELIANCE.NS\" set.")
+
+# %% [markdown]
+# ## 12. Read this before acting on it
+#
+# **What these models honestly do.** Each learns a conditional mean of 1/5/21-session returns
+# from 18 price and volume features, on its own history only. On most daily stocks the
+# out-of-sample directional accuracy lands between 48% and 53%. When section 9 shows no edge,
+# HOLD is the correct answer, and that ticker's recommendation table says so in its own text
+# rather than dressing it up.
+#
+# **Why the month call is worth less than the day call.** Variance of a cumulative return
+# grows with the square root of the horizon, so the 21-session band is about 4.6x wider than
+# the 1-session band while the signal does not grow at all. Same model, far less resolution.
+#
+# **What a ticker array does NOT give you.** These are independent models, not a portfolio
+# model. Nothing here knows that two entries are the same company on two exchanges, or that
+# five NSE large-caps move together on the same index day. The comparison in section 11 lines
+# the calls up side by side; it is not a diversification statement.
+#
+# **Known limits, not hidden ones.**
+# - Rolling a 1-step head 21 times compounds its own error; the fan widens by assumption. The direct 5/21 heads are plotted against it for exactly this reason.
+# - Prices only. No earnings, guidance, order book, news, or macro calendar - the three things that actually move a month.
+# - Sources can disagree on dividends and splits. Section 7 prints each ticker's own divergence instead of smoothing it away; a donor's bars are rescaled onto the primary's adjustment basis before they are used.
+# - A ticker that fails is named in the summary table with its reason and left out of the charts. It is never substituted with another ticker's numbers.
+# - Markets are non-stationary. A model trained through a bull phase under-calls breaks. Re-run after any structural shock.
+# - `ROUND_TRIP_COST_PCT` is one number applied to every ticker until you set your broker's real one per market. A delivery round trip in India is commonly 0.3-0.5%; in the US it is near zero; in Thailand and Singapore stamp/fee schedules differ again, which changes those verdicts.
+# - Forecast dates use each exchange's calendar when it answers, otherwise plain weekdays with holidays NOT skipped - so a US ticker and an NSE ticker do not share a future date axis.
+# - Shorting cash equity is not available to most retail Indian accounts, so "SELL" here means exit or do not add - never a short position.
+# - One window, one seed per ticker. Change `SEED` and re-run to see how much of any call is luck.
+#
+# **Not investment advice.** This is a statistical exercise on historical prices. Position
+# sizing, risk limits and the decision to trade are yours.

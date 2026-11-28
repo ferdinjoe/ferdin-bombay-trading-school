@@ -1,0 +1,5 @@
+horizon,ticker,target date,forecast close,forecast move % (path),direct head %,+/-1 sigma %,cost of a round trip %,"raw signal, gate ignored",recommendation
+Tomorrow (1 session),TCS.NS,2026-11-17,2407.7,0.11,0.11,1.04,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next days (3 sessions),TCS.NS,2026-11-19,2411.61,0.27,,1.8,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next week (5 sessions),TCS.NS,2026-11-23,2412.78,0.32,-0.3,2.68,0.35,HOLD - expected move does not cover a round trip,HOLD - model has no out-of-sample edge at this horizon
+Next month (21 sessions),TCS.NS,2026-12-15,2440.35,1.47,2.2,5.33,0.35,BUY - weak (edge sits inside the noise),HOLD - model has no out-of-sample edge at this horizon

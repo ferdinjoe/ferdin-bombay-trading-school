@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Structure Desk — doji marker geometry proof</title>
+<style>
+  body{margin:0;padding:18px 20px;background:#0a0d12;color:#d8e2ee;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  h1{font-size:14px;margin:0 0 4px}
+  .sub{color:#8c9cb0;margin:0 0 14px}
+  canvas{display:block;width:900px;height:420px;background:#0d1117;border:1px solid #202a38}
+  #tally{font-weight:700;margin:12px 0}
+  #tally.ok{color:#26b376}#tally.bad{color:#e34f5c}
+  li{margin:1px 0;white-space:pre-wrap}
+  .pass{color:#26b376}.fail{color:#e34f5c}
+  .note{color:#8c9cb0;margin-top:12px;max-width:900px}
+</style>
+</head>
+<body>
+<h1>Doji marker geometry proof</h1>
+<p class="sub">Synthetic tape, no network, no live poll. The doji layer is drawn once with the layer on and once
+   with it off; the two frames are diffed, so every pixel of difference belongs to the doji layer.</p>
+<canvas id="a" width="900" height="420"></canvas>
+<div id="tally">running…</div>
+<ul id="log"></ul>
+<p class="note">Why a synthetic tape: on the live desk the tape repaints between the two captures and bars are
+   3&nbsp;px wide, so a pixel diff says "something drew" but cannot say "the right bar drew". Here the geometry is
+   known, so each marker's column and price height are asserted against the renderer's own xFor/yFor.</p>
+
+<script src="../js/util.js"></script>
+<script src="../js/analysis.js"></script>
+<script src="../js/chart.js"></script>
+<script>
+(function () {
+  'use strict';
+  const U = SD.U;
+  const CFG = { pivotWidth: 3, closeWeight: 0.75, lookback: 4, atrPeriod: 14, rvolThreshold: 1.3, sustainBars: 2,
+    breakMargin: 0.15, requireVolume: true, dojiBody: 0.12, dojiRange: 0.35 };
+
+  /* Legs of four bars, alternating +5 up / -4 down: higher highs and higher lows through bar 69. From
+     bar 70 the legs flip to -5 / +4, so the swings step down. Dojis sit at 60 (inside the advance) and
+     105 (inside the decline) so both tints get drawn; the last fifteen bars oscillate two points either
+     way, which keeps bar 105's bracket unset — that is the armed one whose rails must run out to the
+     axis. Bar 20 is a third doji, deliberately outside the renderer's draw window. */
+  const N = 121;
+  const DOJI_AT = { 20: 1, 60: 1, 105: 1 };
+  function makeBars() {
+    const bars = [];
+    let c = 100;
+    for (let i = 0; i < N; i++) {
+      const leg = Math.floor(i / 4);
+      let step;
+      if (i >= 106) step = i % 2 ? 2 : -2;
+      else if (i >= 70) step = leg % 2 === 0 ? -5 : 4;
+      else step = leg % 2 === 0 ? 5 : -4;
+      let o, h, l;
+      if (DOJI_AT[i]) { o = c; h = c + 6; l = c - 6; }                          // no body, full wicks
+      else { o = c; c = c + step; h = Math.max(o, c) + 0.5; l = Math.min(o, c) - 0.5; }
+      bars.push({ t: Date.UTC(2026, 0, 1) + i * 86400000, o: o, h: h, l: l, c: c, v: 1000000, closed: true });
+    }
+    return bars;
+  }
+
+  const series = { symbol: 'SYNTH', currency: 'USD', decimals: 2, intervalSeconds: 86400, granularity: '1d', timezone: 'UTC' };
+  series.bars = makeBars();
+  const model = SD.Analysis.run(series, CFG);
+  const dojis = model.dojis;
+  const shownCut = N - Math.max(90, N * 0.7);
+
+  const opts = { mode: 'candles', volume: false, structure: false, dojis: true, levels: false, trend: false,
+    fib: false, log: false, studies: [], tz: 'UTC', interval: '1d', live: false, mouseY: null, replay: null };
+
+  const canvas = document.getElementById('a');
+  const chart = SD.Chart.make(canvas);
+  const layout = chart.render(model, opts);                                   // layer ON
+  const dpr = canvas.width / canvas.clientWidth;
+  const on = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  chart.render(model, Object.assign({}, opts, { dojis: false }));             // layer OFF
+  const off = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+
+  const ink = [];
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const k = (y * canvas.width + x) * 4;
+      if (Math.abs(on[k] - off[k]) + Math.abs(on[k + 1] - off[k + 1]) + Math.abs(on[k + 2] - off[k + 2]) > 8) {
+        ink.push({ x: x / dpr, y: y / dpr, rgb: [on[k], on[k + 1], on[k + 2]] });
+      }
+    }
+  }
+
+  const results = [];
+  function check(name, ok, detail) { results.push({ name, ok, detail }); }
+  const near = (list, x, y, tol) => list.filter(p => Math.abs(p.x - x) <= tol && Math.abs(p.y - y) <= tol);
+
+  const expected = dojis.list.filter(d => d.i > shownCut);
+  check('the detector finds the three planted dojis and no others',
+    dojis.list.length === 3 && dojis.list.map(d => d.i).join() === '20,60,105',
+    'list = [' + dojis.list.map(d => d.i + ' ' + d.trendLabel + ' ' + d.label).join(', ') + '] · skipped ' +
+    dojis.skipped + ' quiet · warm-up ' + dojis.warmup);
+
+  check('the tape gives one uptrend doji and one downtrend doji, so both sides get drawn',
+    dojis.counts.up >= 1 && dojis.counts.down >= 1,
+    'counts up=' + dojis.counts.up + ' down=' + dojis.counts.down + ' other=' + dojis.counts.other);
+
+  check('each planted doji has a marker at its own bar and mid-price', expected.length > 0 && expected.every(d => {
+    const px = layout.xFor(d.i), py = layout.yFor((d.h + d.l) / 2);
+    d._hits = near(ink, px, py, 4);
+    return d._hits.length >= 4;
+  }), expected.map(d => 'i=' + d.i + ' x=' + U.round(layout.xFor(d.i), 1) + ' y=' + U.round(layout.yFor((d.h + d.l) / 2), 1) +
+    ' ink=' + (d._hits || []).length).join(' · '));
+
+  check('a doji outside the draw window paints nothing', (() => {
+    const hidden = dojis.list.filter(d => d.i <= shownCut);
+    return hidden.length > 0 && hidden.every(d => near(ink, layout.xFor(d.i), layout.yFor((d.h + d.l) / 2), 4).length === 0);
+  }), 'window keeps i > ' + U.round(shownCut, 1) + ' · hidden doji bars: ' +
+     dojis.list.filter(d => d.i <= shownCut).map(d => d.i).join(', '));
+
+  const TINT = { uptrend: [38, 179, 118], downtrend: [227, 79, 92] };
+  check('every marker carries the tint of its own trend label', (() => {
+    const drawn = expected.filter(d => (d._hits || []).length);
+    return drawn.length > 0 && drawn.every(d => {
+      const want = TINT[d.trendLabel] || [242, 181, 60];
+      return d._hits.some(p => p.rgb.reduce((a, v, j) => a + Math.abs(v - want[j]), 0) < 40);
+    });
+  }), expected.map(d => d.trendLabel + ' → ' + (TINT[d.trendLabel] || [242, 181, 60]).join(',')).join(' · '));
+
+  const armed = dojis.armed;
+  check('the armed doji is the one whose bracket still stands', !!armed && armed.i === 105 &&
+    dojis.list.filter(d => d.i === 60)[0].hit !== null,
+    armed ? 'armed i=' + armed.i + ' · buy above ' + U.fmtPrice(armed.buyAbove) + ' / sell below ' +
+      U.fmtPrice(armed.sellBelow) + ' / stop ' + armed.stopSide + ' ' + U.fmtPrice(armed.stop) +
+      ' (' + armed.stopSrc + ')' : 'nothing armed');
+
+  check('a downtrend doji prints the short stop, and it sits above its own sell-below trigger',
+    !!armed && armed.trendLabel === 'downtrend' && armed.stopSide === 'short' &&
+    armed.stop === armed.shortStop && armed.stop > armed.sellBelow,
+    armed ? 'trend=' + armed.trendLabel + ' · stop ' + U.round(armed.stop, 2) + ' ' + armed.stopSrc +
+      ' above sell ' + U.round(armed.sellBelow, 2) + ' (long stop would be ' + U.round(armed.longStop, 2) + ')' : 'n/a');
+
+  (armed ? ['buyAbove', 'sellBelow'] : []).forEach(k => {
+    const y = layout.yFor(armed[k]);
+    const row = ink.filter(p => Math.abs(p.y - y) <= 2);
+    const rightMost = row.reduce((m, p) => Math.max(m, p.x), 0);
+    check('the armed ' + k + ' rail runs to the right edge of the plot',
+      row.length > 20 && rightMost >= layout.padL + layout.plotW - 3,
+      'y=' + U.round(y, 1) + ' ink=' + row.length + 'px · rail reaches x=' + U.round(rightMost, 1) +
+      ' of ' + U.round(layout.padL + layout.plotW, 1));
+  });
+
+  check('no marker ink lands on a bar that is not a doji', (() => {
+    const allowed = expected.map(d => layout.xFor(d.i));
+    const far = ink.filter(p => {
+      if (p.x >= layout.padL + layout.plotW - 6) return false;                 // axis gutter
+      const inRailRow = !!armed && (Math.abs(p.y - layout.yFor(armed.buyAbove)) <= 2 ||
+        Math.abs(p.y - layout.yFor(armed.sellBelow)) <= 2);
+      if (inRailRow) return false;
+      return !allowed.some(x => Math.abs(p.x - x) <= 6);
+    });
+    return far.length === 0;
+  }), 'off-bar ink = ' + ink.filter(p => {
+    if (p.x >= layout.padL + layout.plotW - 6) return false;
+    const inRailRow = !!armed && (Math.abs(p.y - layout.yFor(armed.buyAbove)) <= 2 ||
+      Math.abs(p.y - layout.yFor(armed.sellBelow)) <= 2);
+    if (inRailRow) return false;
+    return !expected.map(d => layout.xFor(d.i)).some(x => Math.abs(p.x - x) <= 6);
+  }).length);
+
+  const bad = results.filter(r => !r.ok).length;
+  document.getElementById('tally').className = bad ? 'bad' : 'ok';
+  document.getElementById('tally').textContent = bad ? bad + ' FAILED of ' + results.length : results.length + ' checks passed · 0 failed';
+  document.getElementById('log').innerHTML = results.map(r =>
+    '<li class="' + (r.ok ? 'pass' : 'fail') + '">' + (r.ok ? 'PASS' : 'FAIL') + '  ' + U.escapeHtml(r.name) +
+    '\n        ' + U.escapeHtml(String(r.detail)) + '</li>').join('');
+  document.body.dataset.dojiProof = JSON.stringify({ pass: results.length - bad, fail: bad,
+    dojis: dojis.list.length, armed: armed ? armed.i : null, ink: ink.length });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Structure Desk — hammer marker geometry proof</title>
+<style>
+  body{margin:0;padding:18px 20px;background:#0a0d12;color:#d8e2ee;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  h1{font-size:14px;margin:0 0 4px}
+  .sub{color:#8c9cb0;margin:0 0 14px}
+  canvas{display:block;width:1600px;height:420px;background:#0d1117;border:1px solid #202a38}
+  #tally{font-weight:700;margin:12px 0}
+  #tally.ok{color:#26b376}#tally.bad{color:#e34f5c}
+  li{margin:1px 0;white-space:pre-wrap}
+  .pass{color:#26b376}.fail{color:#e34f5c}
+  .note{color:#8c9cb0;margin-top:12px;max-width:900px}
+</style>
+</head>
+<body>
+<h1>Hammer marker geometry proof</h1>
+<p class="sub">Synthetic tape, no network, no live poll. The hammer layer is drawn once with the layer on and once
+   with it off; the two frames are diffed, so every pixel of difference belongs to the hammer layer — and each print's
+   marker is then asserted against the renderer's own xFor/yFor, not against a screenshot.</p>
+<canvas id="a" width="1600" height="420"></canvas>
+<div id="tally">running…</div>
+<ul id="log"></ul>
+<p class="note">The tape plants five long-shadow bars: a hanging man and a shooting star in the advance, then a hammer
+   in the decline that fails, one that <i>reverses</i> on a volume ramp, and one whose bracket the tail never breaks.
+   That is enough to prove all four ways the layer speaks: tint by implication, filled for a reversal, hollow while
+   armed, an × for a failure, and the armed bracket's rails.</p>
+
+<script src="../js/util.js"></script>
+<script src="../js/analysis.js"></script>
+<script src="../js/chart.js"></script>
+<script>
+(function () {
+  'use strict';
+  const U = SD.U;
+  const CFG = { pivotWidth: 3, closeWeight: 0.75, lookback: 4, atrPeriod: 14, rvolThreshold: 1.3, sustainBars: 2,
+    breakMargin: 0.15, requireVolume: true, dojiBody: 0.12, dojiRange: 0.35,
+    hammerBody: 0.34, hammerShadow: 2, hammerRange: 0.7 };
+
+  /* Shape table. `d` is the body added to the close, `up`/`dn` the two shadows, so each printed bar's
+     geometry is stated here rather than derived from the renderer. */
+  const PLANT = {
+    20: { fam: 'lower', d: 1.2, up: 0.4, dn: 6 },    // in the advance: hanging man, outside the draw window
+    57: { fam: 'upper', d: 1.4, up: 5, dn: 0.4 },    // in the advance: shooting star, then the tape runs over it
+    80: { fam: 'lower', d: 1.2, up: 0.4, dn: 6 },    // in the decline: hammer, then its own low breaks
+    96: { fam: 'lower', d: 1.2, up: 0.4, dn: 6 },    // in the decline: hammer, reversed on the volume ramp
+    105: { fam: 'lower', d: 1.2, up: 0.4, dn: 6 }    // bracket left unset: the armed print
+  };
+  const N = 121;
+  /* Four regimes, each leg long enough (pivotWidth 3) to print its own confirmed swings. The advance
+     steps up 4 a cycle, the decline steps down 8, so scoreStructure reads a trend at every plant — the
+     name comes from that read, not from the shadow. Bar 106 spikes 2 points above the armed print's buy
+     level and closes back under it: the axis has to reach the rail, but a wick is not acceptance. */
+  function step(i) {
+    if (i >= 106) return i % 2 ? 0.5 : -0.5;
+    if (i >= 97) return 6;
+    if (i >= 64) return ((i - 64) % 8) < 4 ? -5 : 3;
+    return (i % 8) < 4 ? 4 : -3;
+  }
+  function makeBars() {
+    const bars = [];
+    let c = 100;
+    for (let i = 0; i < N; i++) {
+      const p = PLANT[i];
+      let o = c, h, l;
+      if (p) { c = c + p.d; h = c + p.up; l = o - p.dn; }
+      else { const s = step(i); c = c + s; h = Math.max(o, c) + 0.5; l = Math.min(o, c) - 0.5; }
+      if (i === 106) h = c + 3.8;
+      bars.push({ t: Date.UTC(2026, 0, 1) + i * 86400000, o: o, h: h, l: l, c: c, v: i === 97 ? 2600000 : 1000000, closed: true });
+    }
+    return bars;
+  }
+
+  const series = { symbol: 'SYNTH', currency: 'USD', decimals: 2, intervalSeconds: 86400, granularity: '1d', timezone: 'UTC' };
+  series.bars = makeBars();
+  const model = SD.Analysis.run(series, CFG);
+  const H = model.hammers;
+  const shownCut = N - Math.max(90, N * 0.7);
+  const at = i => H.list.filter(d => d.i === i)[0] || null;
+
+  const opts = { mode: 'candles', volume: false, structure: false, dojis: false, hammers: true, levels: false,
+    trend: false, fib: false, log: false, studies: [], tz: 'UTC', interval: '1d', live: false, mouseY: null, replay: null };
+
+  const canvas = document.getElementById('a');
+  const chart = SD.Chart.make(canvas);
+  const layout = chart.render(model, opts);                                    // layer ON
+  const dpr = canvas.width / canvas.clientWidth;
+  const on = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  chart.render(model, Object.assign({}, opts, { hammers: false }));            // layer OFF
+  const off = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+
+  const ink = [];
+  for (let y = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++) {
+      const k = (y * canvas.width + x) * 4;
+      if (Math.abs(on[k] - off[k]) + Math.abs(on[k + 1] - off[k + 1]) + Math.abs(on[k + 2] - off[k + 2]) > 8) {
+        ink.push({ x: x / dpr, y: y / dpr, rgb: [on[k], on[k + 1], on[k + 2]] });
+      }
+    }
+  }
+
+  /* Rebuilt from the same constants the renderer uses, so a marker's exact corners are knowable. */
+  const cw = Math.max(1, Math.min(layout.slot * 0.72, 15));
+  const R = Math.max(3, Math.min(cw * 0.5, 5.5));
+  const centre = d => layout.yFor(d.family === 'lower' ? d.l - Math.max(1.5, 0.14 * d.atr) : d.h + Math.max(1.5, 0.14 * d.atr));
+  const near = (list, x, y, tol) => list.filter(p => Math.abs(p.x - x) <= tol && Math.abs(p.y - y) <= tol);
+
+  const results = [];
+  function check(name, ok, detail) { results.push({ name, ok, detail }); }
+
+  check('the book prints exactly the five planted shapes and nothing else',
+    H.list.map(d => d.i).join() === '20,57,80,96,105',
+    'list = [' + H.list.map(d => d.i + ' ' + d.label + '/' + d.outcome).join(', ') + '] · skipped ' +
+    H.skipped + ' quiet · warm-up ' + H.warmup);
+
+  check('one shape, two names: the trend at the bar decides which',
+    ['20 Hanging man/uptrend', '57 Shooting star/uptrend', '80 Hammer/downtrend', '96 Hammer/downtrend',
+      '105 Hammer/downtrend'].join() === [20, 57, 80, 96, 105].map(i => {
+        const d = at(i); return d ? i + ' ' + d.label + '/' + d.trendLabel : i + ' missing';
+      }).join(),
+    [20, 57, 80, 96, 105].map(i => { const d = at(i); return i + ': ' + (d ? d.label + ' in ' + d.trendLabel : 'missing'); }).join(' · '));
+
+  check('a lower shadow prints below the bar and an upper shadow above it', (() => {
+    const lo = at(80), up = at(57);
+    return !!lo && !!up && centre(lo) > layout.yFor(lo.l) && centre(up) < layout.yFor(up.h);
+  }), 'hammer marker y=' + U.round(centre(at(80)), 1) + ' under its low at y=' + U.round(layout.yFor(at(80).l), 1) +
+    ' · star marker y=' + U.round(centre(at(57)), 1) + ' above its high at y=' + U.round(layout.yFor(at(57).h), 1));
+
+  const shown = H.list.filter(d => d.i > shownCut);
+  check('every drawn print has marker ink at its own column and price', shown.length > 0 && shown.every(d => {
+    d._hits = near(ink, layout.xFor(d.i), centre(d), 4);
+    return d._hits.length >= 4;
+  }), shown.map(d => 'i=' + d.i + ' x=' + U.round(layout.xFor(d.i), 1) + ' y=' + U.round(centre(d), 1) +
+    ' ink=' + (d._hits || []).length).join(' · '));
+
+  check('a print outside the draw window paints nothing', (() => {
+    const hidden = H.list.filter(d => d.i <= shownCut);
+    return hidden.length > 0 && hidden.every(d => near(ink, layout.xFor(d.i), centre(d), 4).length === 0);
+  }), 'window keeps i > ' + U.round(shownCut, 1) + ' · hidden print bars: ' +
+    H.list.filter(d => d.i <= shownCut).map(d => d.i).join(', '));
+
+  const TINT = { bull: [38, 179, 118], bear: [227, 79, 92], none: [242, 181, 60] };
+  check('each marker carries the tint of its implication, not of its shadow side', (() => {
+    const drawn = shown.filter(d => (d._hits || []).length);
+    return drawn.length >= 4 && drawn.every(d => {
+      const want = TINT[d.impl];
+      return d._hits.some(p => p.rgb.reduce((a, v, j) => a + Math.abs(v - want[j]), 0) < 40);
+    });
+  }), shown.map(d => d.label + ' (' + d.impl + ') → ' + TINT[d.impl].join(',')).join(' · '));
+
+  const rev = at(96), armed = at(105), failLower = at(80), failUpper = at(57);
+  /* The centre column alone separates a fill from an outline: a stroked triangle's edges cross the
+     marker's own row at half-width, so anything within half a pixel of x is fill, not border. */
+  const atCentre = d => near(ink, layout.xFor(d.i), centre(d), 0.4);
+  check('the reversed print is filled solid — its own centre pixel is ink',
+    !!rev && rev.outcome === 'reversed' && rev.hit.confirmed === true &&
+    rev.hit.dir === 'up' && rev.hit.rvol >= CFG.rvolThreshold && atCentre(rev).length > 0,
+    rev ? 'outcome=' + rev.outcome + ' · accepted ' + rev.hit.dir + ' at bar ' + rev.hit.i +
+      ' · volume ' + U.round(rev.hit.rvol, 2) + '× · ' + rev.hit.held + ' holds · centre ink=' + atCentre(rev).length : 'missing');
+
+  check('the armed print is only outlined — its centre is bare',
+    !!armed && armed.outcome === 'unsettled' && !armed.hit && atCentre(armed).length === 0,
+    armed ? 'outcome=' + armed.outcome + ' · hit=' + JSON.stringify(armed.hit) +
+      ' · ink at centre=' + atCentre(armed).length : 'missing');
+
+  check('a failed print is drawn as an ×, which reaches corners a triangle cannot', (() => {
+    const x = layout.xFor(failLower.i), y = centre(failLower);
+    return !!failLower && failLower.outcome === 'failed' && failLower.impl === 'bull' &&
+      near(ink, x - R, y - R, 1.6).length > 0 && near(ink, x, y, 1.6).length > 0;
+  }), 'i=80 resolved ' + (failLower && failLower.outcome) + ' against its own trend · marker half-size ' +
+    U.round(R, 2) + 'px · corner ink=' + near(ink, layout.xFor(80) - R, centre(at(80)) - R, 1.6).length);
+
+  check('a failed print on the upper side is crossed too',
+    !!failUpper && failUpper.outcome === 'failed' && failUpper.hit.dir === 'up' &&
+    near(ink, layout.xFor(57), centre(failUpper), 1.6).length > 0,
+    failUpper ? 'shooting star at 57 · accepted ' + failUpper.hit.dir + ' at bar ' + failUpper.hit.i : 'missing');
+
+  check('the armed print is the newest unset one, and every resolved print has its hit',
+    !!H.armed && H.armed.i === 105 && !H.armed.hit && !!H.reversal && H.reversal.i === 96 &&
+    H.list.filter(d => d.outcome !== 'unsettled').every(d => !!d.hit) &&
+    H.list.filter(d => !d.hit).every(d => d.outcome === 'unsettled'),
+    'armed i=' + (H.armed && H.armed.i) + ' · resolved ' + JSON.stringify(H.resolved) +
+    ' · reversal headline i=' + (H.reversal && H.reversal.i));
+
+  (armed ? ['buyAbove', 'sellBelow'] : []).forEach(k => {
+    const y = layout.yFor(armed[k]);
+    const row = ink.filter(p => Math.abs(p.y - y) <= 2);
+    const rightMost = row.reduce((m, p) => Math.max(m, p.x), 0);
+    check('the armed ' + k + ' rail runs to the right edge of the plot',
+      row.length > 20 && rightMost >= layout.padL + layout.plotW - 3,
+      'y=' + U.round(y, 1) + ' ink=' + row.length + 'px · rail reaches x=' + U.round(rightMost, 1) +
+      ' of ' + U.round(layout.padL + layout.plotW, 1));
+  });
+
+  /* Everything the layer is allowed to paint: the four drawn print columns (a marker is R wide and an
+     × reaches its corners) and the armed bracket's two rail rows, plus a pixel of antialiasing on each.
+     Anything outside that set is ink the renderer should not have produced. */
+  const railRows = armed ? [layout.yFor(armed.buyAbove), layout.yFor(armed.sellBelow)] : [];
+  const offBar = ink.filter(p => {
+    if (p.x >= layout.padL + layout.plotW - 6) return false;                     // axis gutter
+    if (railRows.some(y => Math.abs(p.y - y) <= 3)) return false;                // rail line plus its AA row
+    return !shown.map(d => layout.xFor(d.i)).some(x => Math.abs(p.x - x) <= R + 2.5);   // marker half-width + stroke + AA
+  });
+  check('no marker ink lands on a bar that is not a hammer print', offBar.length === 0,
+    'off-bar ink = ' + offBar.length + (offBar.length ? ' at ' + offBar.slice(0, 6).map(p => U.round(p.x, 1) + ',' + U.round(p.y, 1)).join(' ') : '') +
+    ' · allowed columns ' + shown.map(d => U.round(layout.xFor(d.i), 1)).join(', '));
+
+  check('the two books never price the same bar',
+    H.list.every(d => !model.dojis.list.some(x => x.i === d.i)),
+    'hammers [' + H.list.map(d => d.i).join(',') + '] · dojis [' + model.dojis.list.map(d => d.i).join(',') + ']');
+
+  const bad = results.filter(r => !r.ok).length;
+  document.getElementById('tally').className = bad ? 'bad' : 'ok';
+  document.getElementById('tally').textContent = bad ? bad + ' FAILED of ' + results.length : results.length + ' checks passed · 0 failed';
+  document.getElementById('log').innerHTML = results.map(r =>
+    '<li class="' + (r.ok ? 'pass' : 'fail') + '">' + (r.ok ? 'PASS' : 'FAIL') + '  ' + U.escapeHtml(r.name) +
+    '\n        ' + U.escapeHtml(String(r.detail)) + '</li>').join('');
+  document.body.dataset.hammerProof = JSON.stringify({ pass: results.length - bad, fail: bad,
+    prints: H.list.length, armed: armed ? armed.i : null, reversal: H.reversal ? H.reversal.i : null, ink: ink.length });
+})();
+</script>
+</body>
+</html>

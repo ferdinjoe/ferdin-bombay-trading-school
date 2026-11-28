@@ -15,3 +15,15 @@ desktop.ini
 credentials.json
 *token*.json
 openrouterkey.txt
+# Quant platform: the writable research tree is local. Vendor bars and the positions
+# declared in data/quant.sqlite3 must never reach a remote. data/seed stays tracked.
+quant_platform/data/backup/
+quant_platform/data/logs/
+quant_platform/data/raw/
+quant_platform/data/processed/
+quant_platform/data/features/
+quant_platform/data/models/
+quant_platform/raw_test/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal

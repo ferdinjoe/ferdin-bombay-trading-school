@@ -412,6 +412,24 @@ SD.Analysis = (function () {
     signals.sort((a, b) => b.i - a.i);
     watch.sort((a, b) => b.i - a.i);
 
+    /* ---- doji prints, labelled with the trend that owned the bar ---- */
+    const doji = scanDojis(bars, cfg, atrArr, highs, lows);
+
+    /* ---- long-shadow family: hammer / hanging man / inverted hammer / shooting star ---- */
+    const hammer = scanHammers(bars, cfg, atrArr, highs, lows);
+
+    /* A pattern suggestion has to say which candle it came from. "3 bars ago" is true of a stale tape
+       right up to the moment the tape grows, and a plan you cannot line up against the chart is a plan
+       the class cannot check. Stamped here, in the tape's own timezone, so every tab quotes one date
+       rather than each view re-deriving it from bar indices. */
+    const when = t => SD.U.fmtBarTime(t, series.granularity, series.timezone);
+    [doji.list, hammer.list].forEach(list => list.forEach(x => {
+      x.date = when(x.t);
+      if (x.hit) x.hit.date = when(x.hit.t);
+      if (x.follow) x.follow.date = when(x.follow.t);
+      if (x.book && x.book.follow && x.book.follow.t) x.book.follow.date = when(x.book.follow.t);
+    }));
+
     /* ---- quality notes ---- */
     const quality = [];
     const zeroVol = bars.filter(b => b.v === 0).length;
@@ -424,13 +442,56 @@ SD.Analysis = (function () {
     const stale = series.via !== 'manual' && series.regularMarketTime ? (Date.now() - series.regularMarketTime) / 3600000 : null;
     if (stale !== null && stale > 6) quality.push({ lvl: 'info', txt: 'Quote is ' + R(stale, 1) + 'h old — venue is outside its session. Levels are valid, freshness is not.' });
 
+    const readouts = buildReadouts(bars, structure, cfg, vs, vp, series, lastAtr, posInRange, vwapArr[n - 1], upVolShare, obvSlope, trend);
+    /* The newest unset doji prints levels the tape itself produced, so it earns a row in the same
+       table as support, resistance and VWAP instead of living only in its own card. The note carries
+       the class's verdict too, because a shape the lesson would not trade is not a level to set an
+       alarm on. */
+    if (doji.armed) {
+      readouts.push({ k: 'Doji · ' + doji.armed.label.toLowerCase() + ' (' + doji.armed.trendLabel + ')',
+        v: SD.U.fmtPrice(doji.armed.buyAbove) + ' / ' + SD.U.fmtPrice(doji.armed.sellBelow),
+        note: doji.armed.date + ' · ' + doji.armed.ago + ' bars ago · stop ' + SD.U.fmtPrice(doji.armed.stop) + ' — ' + doji.armed.stopSrc +
+          ' · class book: ' + doji.armed.book.verdict +
+          (doji.armed.book.reasons.length ? ' (' + doji.armed.book.reasons[0].replace(/\.$/, '') + ')' : '') +
+          (doji.noVol ? ' · no volume series, so acceptance cannot be confirmed' : '') });
+    }
+    /* A hammer print earns the same row: the shadow is the level being tested, so the numbers are
+       as actionable as support and resistance, and the resolution is said out loud. */
+    if (hammer.armed) {
+      readouts.push({ k: 'Hammer · ' + hammer.armed.label.toLowerCase() + ' (' + hammer.armed.trendLabel + ')',
+        v: SD.U.fmtPrice(hammer.armed.buyAbove) + ' / ' + SD.U.fmtPrice(hammer.armed.sellBelow),
+        note: hammer.armed.date + ' · ' + hammer.armed.ago + ' bars ago · stop ' + SD.U.fmtPrice(hammer.armed.stop) + ' — ' + hammer.armed.stopSrc +
+          (hammer.armed.atEdge ? ' · shadow at a confirmed swing' : ' · shadow mid-range') +
+          ' · class book: ' + hammer.armed.book.verdict +
+          (hammer.armed.book.reasons.length ? ' (' + hammer.armed.book.reasons[0].replace(/\.$/, '') + ')' : '') +
+          (hammer.noVol ? ' · no volume series, so acceptance cannot be confirmed' : '') });
+    }
+    /* The plan the class would actually have taken — raw extremes, 1:1.5 target, next-candle entry —
+       printed as its own row because these are the three numbers a book gets written against. */
+    const take = [doji.take, hammer.take].filter(Boolean).sort((a, b) => b.i - a.i)[0];
+    if (take) {
+      readouts.push({ k: 'Class plan · ' + take.label.toLowerCase() + (take.book.kind === 'doji' ? ' (doji)' : ' (hammer)') + ' · ' + take.book.side,
+        v: SD.U.fmtPrice(take.book.entry) + ' / ' + SD.U.fmtPrice(take.book.stop),
+        note: 'printed ' + take.date + ' · target ' + SD.U.fmtPrice(take.book.target) + ' (' + R2(take.book.gainPct) + '%, 1:' + take.book.rr + ') · stop costs ' +
+          R2(take.book.cost) + '% of ' + take.book.stopCap + '% budget · run-in ' + R1(Math.abs(take.book.runIn)) +
+          '% over ' + take.book.back + ' bars · ' + take.ago + ' bar(s) old, entry taken on the candle after this one' });
+    }
+    if (hammer.reversal) {
+      const r = hammer.reversal;
+      readouts.push({ k: 'Hammer · ' + r.label.toLowerCase() + ' reversal held',
+        v: SD.U.fmtPrice(r.hit.close) + ' (' + r.hit.dir + ' close)',
+        note: r.date + ' · ' + r.ago + ' bars ago · ' + (r.hit.confirmed ? 'volume-accepted at RVOL ' + R2(r.hit.rvol) + '× on ' + r.hit.date : 'closed through without volume backing') +
+          ' · ' + r.hit.held + '-bar hold' + (r.follow ? ' · ' + r.follow.kind + ' at ' + SD.U.fmtPrice(r.follow.price) + ' on ' + r.follow.date : ' · no follow-through swing yet') +
+          ' · this window: ' + hammer.resolved.reversed + ' print(s) reversed, ' + hammer.resolved.failed + ' failed' });
+    }
+
     return {
       series, bars, cfg, swings, highs, lows, confirmedHighs, confirmedLows,
       atr: atrArr, lastAtr, obv: obvArr, vwap: vwapArr, vwapLast: vwapArr[n - 1],
       vp, volume: { rvol: vs.rvol, med20: vs.med, upVolShare, obvSlope },
-      structure, trend, posInRange, rangeLo, rangeHi, events, signals, watch, quality, divergence,
+      structure, trend, posInRange, rangeLo, rangeHi, events, signals, watch, dojis: doji, hammers: hammer, quality, divergence,
       last, dec: SD.U.priceDecimals(last.c),
-      readouts: buildReadouts(bars, structure, cfg, vs, vp, series, lastAtr, posInRange, vwapArr[n - 1], upVolShare, obvSlope, trend)
+      readouts: readouts
     };
   }
 
@@ -613,6 +674,520 @@ SD.Analysis = (function () {
     return rows;
   }
 
+  /* ------------------------------------------------------------------ dojis
+     A doji is a bar whose body is a rounding error against its own range — it opened and closed at
+     the same place after both sides tried to push. On its own that is indecision, not a signal, so
+     every print is labelled with the structure state the engine knew *at that bar*, using only
+     swings that had already confirmed (pivot width elapsed, no lookahead). The three numbers a book
+     can act on come from the bar's own extremes plus the same break margin the engine demands of
+     any level, and a stop taken from the same structural rule as buildPlan(). */
+
+  const DOJI_BODY = 0.12;    // body as a fraction of the bar's range
+  const DOJI_RANGE = 0.35;   // a doji on a bar narrower than this many ATR is a quiet tape, not a fight
+  const DOJI_TOL = 0.25;     // swing-comparison tolerance, same as the structure state machine
+
+  /* Shadow geometry decides the name. Body is already known to be small, so the two shadows
+     together carry ~the whole range. */
+  function dojiShape(b, rng, at) {
+    const up = b.h - Math.max(b.o, b.c);
+    const dn = Math.min(b.o, b.c) - b.l;
+    if (dn >= 0.6 * rng && up <= 0.15 * rng) return { k: 'dragonfly', label: 'Dragonfly doji', note: 'the low was taken and none of it held' };
+    if (up >= 0.6 * rng && dn <= 0.15 * rng) return { k: 'gravestone', label: 'Gravestone doji', note: 'the high was lifted out and buyers left holding' };
+    if (up >= 0.3 * rng && dn >= 0.3 * rng && at > 0 && rng >= 1.2 * at) return { k: 'long-legged', label: 'Long-legged doji', note: 'both sides took liquidity over a full bar' };
+    /* A body small against its own range can still be visible on the screen. The class draws that
+       line at a quarter of a percent between the open and the close: at or under it the bar is a
+       cross, above it the same bar is a spinning top — still indecision, still not a trade. */
+    const ocFrac = b.o > 0 ? 100 * Math.abs(b.c - b.o) / b.o : 0;
+    if (ocFrac > BOOK_OCF) return { k: 'spinning', label: 'Spinning top', note: 'open and close ' + R2(ocFrac) + '% apart — a doji with a visible body' };
+    return { k: 'cross', label: 'Doji', note: Math.abs(b.o - b.c) <= 0.02 * rng ? 'open and close inside a tick' : 'indecision inside the bar' };
+  }
+
+  /* Same two distance rules buildPlan uses: a structural level hugging the entry is noise, and with
+     no level on that side the stop falls back to 1.5× ATR. The boundary is the *nearer* of the bar's
+     own extreme and the closest confirmed swing — a swing low 40 points under a doji is not the risk
+     you took when you bought that doji's high. Shared by the doji and hammer books. */
+  function patternStop(entry, side, pool, b, at) {
+    if (!isFinite(at) || at <= 0) return { stop: NaN, src: 'no ATR on this feed' };
+    if (side === 'long') {
+      const s = pool.filter(p => p.price < entry).sort((a, c) => c.price - a.price)[0];
+      const useSwing = s && s.price > b.l;
+      const base = useSwing ? s.price : b.l;
+      const src = useSwing ? 'below the confirmed swing low' : 'below the bar low';
+      if (entry - base < 0.6 * at) return { stop: entry - 1.5 * at, src: '1.5× ATR below entry' };
+      return { stop: base, src: src };
+    }
+    const s = pool.filter(p => p.price > entry).sort((a, c) => a.price - c.price)[0];
+    const useSwing = s && s.price < b.h;
+    const base = useSwing ? s.price : b.h;
+    const src = useSwing ? 'above the confirmed swing high' : 'above the bar high';
+    if (base - entry < 0.6 * at) return { stop: entry + 1.5 * at, src: '1.5× ATR above entry' };
+    return { stop: base, src: src };
+  }
+
+  function patternTarget(entry, side, pool, edge) {
+    const s = side === 'long'
+      ? pool.filter(p => p.price > entry).sort((a, b) => a.price - b.price)[0]
+      : pool.filter(p => p.price < entry).sort((a, b) => b.price - a.price)[0];
+    if (s) return s.price;
+    return isFinite(edge) && (side === 'long' ? edge > entry : edge < entry) ? edge : NaN;
+  }
+
+  function scanDojis(bars, cfg, atrArr, highs, lows) {
+    const n = bars.length, w = cfg.pivotWidth;
+    const bodyMax = isFinite(cfg.dojiBody) ? cfg.dojiBody : DOJI_BODY;
+    const minRange = isFinite(cfg.dojiRange) ? cfg.dojiRange : DOJI_RANGE;
+    const margin = isFinite(cfg.breakMargin) ? cfg.breakMargin : 0.15;
+    const noVol = bars.every(b => !(b.v > 0));
+    const res = { list: [], latest: null, armed: null, skipped: 0, warmup: 0, noAtr: 0, bodyMax, minRange, margin,
+      counts: { up: 0, down: 0, other: 0 }, noVol: noVol };
+    if (n < w * 2 + 4) return res;
+
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      const rng = b.h - b.l;
+      if (!(rng > 0)) continue;                        // a locked bar is a feed artefact, not a doji
+      if (Math.abs(b.c - b.o) > bodyMax * rng) continue;
+      /* Warm-up bars are left blank rather than read: the first bars have no ATR window and no
+         confirmed swing behind them, so anything printed there would be a fabricated context. */
+      if (i < Math.max(cfg.atrPeriod, 2 * w)) { res.warmup++; continue; }
+      const at = atrArr[i];
+      if (!(at > 0)) { res.noAtr++; continue; }
+      if (rng < minRange * at) { res.skipped++; continue; }
+
+      /* Only swings that had already earned confirmation by bar i. A pivot at index p is not a fact
+         until its right-hand window closes, so p + w <= i. */
+      const knownH = highs.filter(s => s.closeBacked && s.i + w <= i);
+      const knownL = lows.filter(s => s.closeBacked && s.i + w <= i);
+      const overhead = knownH.filter(s => s.price > b.c).sort((a, c) => a.price - c.price)[0] || null;
+      const floor = knownL.filter(s => s.price < b.c).sort((a, c) => c.price - a.price)[0] || null;
+      const ctx = scoreStructure(bars.slice(0, i + 1), at, knownH, knownL, overhead, floor, DOJI_TOL);
+      const bull = ctx.state === 'uptrend', bear = ctx.state === 'downtrend';
+      const side = bull ? 'long' : bear ? 'short' : null;
+
+      const buf = margin * at;
+      const buyAbove = b.h + buf;
+      const sellBelow = b.l - buf;
+      const longStop = patternStop(buyAbove, 'long', knownL, b, at);
+      const shortStop = patternStop(sellBelow, 'short', knownH, b, at);
+      const entry = side === 'short' ? sellBelow : buyAbove;
+      const stop = side === 'short' ? shortStop : longStop;
+      const target = side ? patternTarget(entry, side, side === 'short' ? knownL : knownH,
+        side === 'short' ? ctx.rangeLo : ctx.rangeHi) : NaN;
+      const risk = isFinite(stop.stop) ? Math.abs(entry - stop.stop) : NaN;
+
+      /* Did the tape ever accept one side? A single close through a level is a hypothesis, so the
+         count of consecutive holds is reported next to it, and volume decides confirmed vs not. */
+      let hit = null;
+      for (let k = i + 1; k < n; k++) {
+        const bk = bars[k];
+        const dir = bk.c > buyAbove ? 'up' : bk.c < sellBelow ? 'down' : null;
+        if (!dir) continue;
+        let held = 0;
+        for (let m2 = k; m2 < n; m2++) {
+          const beyond = dir === 'up' ? bars[m2].c > buyAbove : bars[m2].c < sellBelow;
+          if (!beyond) break;
+          held++;
+        }
+        const vs = volumeStats(bars, k, cfg);
+        hit = { dir: dir, i: k, t: bk.t, close: bk.c, held: held, rvol: vs.rvol,
+          sustain: held >= cfg.sustainBars,
+          confirmed: !cfg.requireVolume || (!noVol && isFinite(vs.rvol) && vs.rvol >= cfg.rvolThreshold) };
+        break;
+      }
+
+      const shape = dojiShape(b, rng, at);
+      const own = volumeStats(bars, i, cfg);
+      const d = {
+        i: i, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, closed: b.closed !== false,
+        range: rng, body: Math.abs(b.c - b.o), rangeAtr: rng / at, atr: at,
+        type: shape.k, label: shape.label, shapeNote: shape.note,
+        state: ctx.state, stateTitle: ctx.title, tone: ctx.tone, side: side,
+        trendLabel: bull ? 'uptrend' : bear ? 'downtrend' : ctx.state === 'insufficient' ? 'no structure' : 'range',
+        buyAbove: buyAbove, sellBelow: sellBelow,
+        stop: stop.stop, stopSrc: stop.src, stopSide: side === 'short' ? 'short' : 'long',
+        longStop: longStop.stop, shortStop: shortStop.stop,
+        entry: entry, target: target, risk: risk,
+        riskPct: isFinite(risk) && entry > 0 ? 100 * risk / entry : NaN,
+        rr: isFinite(risk) && risk > 0 && isFinite(target) ? Math.abs(target - entry) / risk : NaN,
+        ago: n - 1 - i, rvol: own.rvol, hit: hit
+      };
+      d.suggestion = (side === 'short'
+        ? 'Short acceptance below ' + SD.U.fmtPrice(sellBelow) + ' · stop ' + SD.U.fmtPrice(stop.stop) +
+          ' · buy-back trigger above ' + SD.U.fmtPrice(buyAbove)
+        : side === 'long'
+          ? 'Long acceptance above ' + SD.U.fmtPrice(buyAbove) + ' · stop ' + SD.U.fmtPrice(stop.stop) +
+            ' · sell-below trigger ' + SD.U.fmtPrice(sellBelow)
+          : 'No trend to lean on — ' + ctx.title + '. Range plan: buy above ' + SD.U.fmtPrice(buyAbove) +
+            ' / sell below ' + SD.U.fmtPrice(sellBelow) + ', both observation only.');
+      d.book = classBook(bars, i, d, cfg, 'doji');
+      res.list.push(d);
+      if (bull) res.counts.up++; else if (bear) res.counts.down++; else res.counts.other++;
+    }
+
+    res.latest = res.list.length ? res.list[res.list.length - 1] : null;
+    // Armed = the extremes still stand unset. Oldest-to-newest walk, so the newest holds.
+    for (const d of res.list) if (!d.hit && d.closed) res.armed = d;
+    /* How many of these prints would the class actually have taken, and is one of them still open?
+       A level that never got tested can still be the live plan — the newest armed print that clears
+       every gate, even when a later print failed the lesson's checklist. */
+    res.trades = res.list.filter(d => d.book.tradeable).length;
+    res.take = res.list.filter(d => !d.hit && d.closed && d.book.tradeable).slice(-1)[0] || null;
+    return res;
+  }
+
+  /* ------------------------------------------------------------------ hammers
+     The long-shadow family: a small real body with one shadow that dominates the bar. The shape on
+     its own says nothing — it is the trend the bar sat in that turns it into a reversal attempt. The
+     same geometry gets two opposite names: a lower shadow after a decline is a hammer (the low was
+     taken and none of it held), the identical bar after a rise is a hanging man. Upper shadow
+     mirrors it — inverted hammer in a decline, shooting star in a rise.
+
+     One shape test, two shadow directions, and the structure state *at that bar* for the name, using
+     only swings already confirmed (pivot width elapsed, no lookahead). A bar whose body is a
+     rounding error belongs to the doji book (dragonfly, gravestone), so no candle is priced twice. */
+
+  const HAMMER_BODY = 0.34;    // real body as a fraction of the bar's range
+  const HAMMER_SHADOW = 2;     // the dominant shadow must be at least this many times the body
+  const HAMMER_RANGE = 0.70;   // and the bar this wide in ATR — a thimble hammer is a rounding error
+
+  /* Returns null when the bar is not in the family. The far shadow must be no bigger than the body:
+     two large shadows is a long-legged doji, not a hammer. */
+  function hammerShape(b, rng, bodyMax, shadowMin) {
+    const body = Math.abs(b.c - b.o);
+    if (!(body > 0) || body > bodyMax * rng) return null;
+    const up = b.h - Math.max(b.o, b.c);
+    const dn = Math.min(b.o, b.c) - b.l;
+    const long = Math.max(up, dn), far = Math.min(up, dn);
+    if (!(long >= shadowMin * body) || far > body) return null;
+    return { family: dn > up ? 'lower' : 'upper', shadow: long, far: far, body: body };
+  }
+
+  function scanHammers(bars, cfg, atrArr, highs, lows) {
+    const n = bars.length, w = cfg.pivotWidth;
+    const bodyMax = isFinite(cfg.hammerBody) ? cfg.hammerBody : HAMMER_BODY;
+    const shadowMin = isFinite(cfg.hammerShadow) ? cfg.hammerShadow : HAMMER_SHADOW;
+    const minRange = isFinite(cfg.hammerRange) ? cfg.hammerRange : HAMMER_RANGE;
+    const dojiMax = isFinite(cfg.dojiBody) ? cfg.dojiBody : DOJI_BODY;
+    const margin = isFinite(cfg.breakMargin) ? cfg.breakMargin : 0.15;
+    const noVol = bars.every(b => !(b.v > 0));
+    const res = { list: [], latest: null, armed: null, reversal: null, skipped: 0, warmup: 0, noAtr: 0,
+      bodyMax: bodyMax, shadowMin: shadowMin, minRange: minRange, margin: margin, noVol: noVol,
+      counts: { bull: 0, bear: 0, other: 0 }, resolved: { reversed: 0, failed: 0 } };
+    if (n < w * 2 + 4) return res;
+
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      const rng = b.h - b.l;
+      if (!(rng > 0)) continue;
+      const body = Math.abs(b.c - b.o);
+      /* Hand the doji-shaped bars to the doji book rather than re-pricing them under another name. */
+      if (body <= dojiMax * rng) continue;
+      const shape = hammerShape(b, rng, bodyMax, shadowMin);
+      if (!shape) continue;
+      if (i < Math.max(cfg.atrPeriod, 2 * w)) { res.warmup++; continue; }
+      const at = atrArr[i];
+      if (!(at > 0)) { res.noAtr++; continue; }
+      if (rng < minRange * at) { res.skipped++; continue; }
+
+      const knownH = highs.filter(s => s.closeBacked && s.i + w <= i);
+      const knownL = lows.filter(s => s.closeBacked && s.i + w <= i);
+      const overhead = knownH.filter(s => s.price > b.c).sort((a, c) => a.price - c.price)[0] || null;
+      const floor = knownL.filter(s => s.price < b.c).sort((a, c) => c.price - a.price)[0] || null;
+      const ctx = scoreStructure(bars.slice(0, i + 1), at, knownH, knownL, overhead, floor, DOJI_TOL);
+      const bull = ctx.state === 'uptrend', bear = ctx.state === 'downtrend';
+
+      /* There has to be a trend to reverse. The trend picks the name, the name picks the side. */
+      const nm = shape.family === 'lower'
+        ? (bear ? { k: 'hammer', label: 'Hammer', impl: 'bull' }
+          : bull ? { k: 'hanging-man', label: 'Hanging man', impl: 'bear' }
+            : { k: 'hammer-shape', label: 'Hammer-shaped bar', impl: 'none' })
+        : (bull ? { k: 'shooting-star', label: 'Shooting star', impl: 'bear' }
+          : bear ? { k: 'inverted-hammer', label: 'Inverted hammer', impl: 'bull' }
+            : { k: 'star-shape', label: 'Star-shaped bar', impl: 'none' });
+      const side = nm.impl === 'bull' ? 'long' : nm.impl === 'bear' ? 'short' : null;
+
+      const buf = margin * at;
+      const buyAbove = b.h + buf;
+      const sellBelow = b.l - buf;
+      const longStop = patternStop(buyAbove, 'long', knownL, b, at);
+      const shortStop = patternStop(sellBelow, 'short', knownH, b, at);
+      const entry = side === 'short' ? sellBelow : buyAbove;
+      const stop = side === 'short' ? shortStop : longStop;
+      const target = side ? patternTarget(entry, side, side === 'short' ? knownL : knownH,
+        side === 'short' ? ctx.rangeLo : ctx.rangeHi) : NaN;
+      const risk = isFinite(stop.stop) ? Math.abs(entry - stop.stop) : NaN;
+
+      /* A hammer means nothing away from a level — it is the *test* of a low that makes the shadow
+         informative. Report which confirmed swing the dominant shadow reached for, in ATR. */
+      const reach = shape.family === 'lower' ? floor : overhead;
+      const reachPrice = shape.family === 'lower' ? b.l : b.h;
+      const atEdge = !!(reach && isFinite(at) && at > 0 && Math.abs(reach.price - reachPrice) <= DOJI_TOL * at);
+
+      let hit = null;
+      for (let k = i + 1; k < n; k++) {
+        const bk = bars[k];
+        const dir = bk.c > buyAbove ? 'up' : bk.c < sellBelow ? 'down' : null;
+        if (!dir) continue;
+        let held = 0;
+        for (let m2 = k; m2 < n; m2++) {
+          const beyond = dir === 'up' ? bars[m2].c > buyAbove : bars[m2].c < sellBelow;
+          if (!beyond) break;
+          held++;
+        }
+        const vsk = volumeStats(bars, k, cfg);
+        hit = { dir: dir, i: k, t: bk.t, close: bk.c, held: held, rvol: vsk.rvol,
+          sustain: held >= cfg.sustainBars,
+          confirmed: !cfg.requireVolume || (!noVol && isFinite(vsk.rvol) && vsk.rvol >= cfg.rvolThreshold) };
+        break;
+      }
+      /* Did the reversal actually happen? Bullish print resolves up, bearish down. With no trend
+         there is nothing to reverse, so the print stays unsettled however the tape moves. */
+      let outcome = 'unsettled';
+      if (hit && side) outcome = ((hit.dir === 'up') === (side === 'long')) ? 'reversed' : 'failed';
+      if (outcome === 'reversed') res.resolved.reversed++; else if (outcome === 'failed') res.resolved.failed++;
+
+      /* Follow-through is the Dow-theory half of the answer: the shape is a hypothesis, the next
+         confirmed swing is the evidence. A hammer wants a higher low printed after it; a shooting
+         star wants a lower high. Measured on swings confirmed inside the *current* window, so this
+         column can say 'not yet' — it never invents a swing that has not earned its pivot width. */
+      let follow = null;
+      if (side === 'long') {
+        const s = lows.filter(x => x.closeBacked && x.i > i && x.i + w <= n - 1 && x.price > b.l)
+          .sort((a, c) => a.i - c.i)[0];
+        if (s) follow = { i: s.i, t: s.t, price: s.price, kind: 'higher low', rvol: s.rvol };
+      } else if (side === 'short') {
+        const s = highs.filter(x => x.closeBacked && x.i > i && x.i + w <= n - 1 && x.price < b.h)
+          .sort((a, c) => a.i - c.i)[0];
+        if (s) follow = { i: s.i, t: s.t, price: s.price, kind: 'lower high', rvol: s.rvol };
+      }
+
+      const own = volumeStats(bars, i, cfg);
+      const d = {
+        i: i, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v, closed: b.closed !== false,
+        range: rng, body: body, rangeAtr: rng / at, atr: at,
+        family: shape.family, shadow: shape.shadow, farShadow: shape.far,
+        shadowBody: body > 0 ? shape.shadow / body : NaN,
+        type: nm.k, label: nm.label, impl: nm.impl,
+        shapeNote: (shape.family === 'lower' ? 'lower shadow ' : 'upper shadow ') +
+          R2(shape.shadow / body) + '× the body, far side ' + R2(shape.far / body) + '×',
+        state: ctx.state, stateTitle: ctx.title, tone: ctx.tone, side: side,
+        trendLabel: bull ? 'uptrend' : bear ? 'downtrend' : ctx.state === 'insufficient' ? 'no structure' : 'range',
+        buyAbove: buyAbove, sellBelow: sellBelow,
+        stop: stop.stop, stopSrc: stop.src, stopSide: side === 'short' ? 'short' : 'long',
+        longStop: longStop.stop, shortStop: shortStop.stop,
+        entry: entry, target: target, risk: risk,
+        riskPct: isFinite(risk) && entry > 0 ? 100 * risk / entry : NaN,
+        rr: isFinite(risk) && risk > 0 && isFinite(target) ? Math.abs(target - entry) / risk : NaN,
+        ago: n - 1 - i, rvol: own.rvol, hit: hit, atEdge: atEdge, edge: reach ? reach.price : NaN,
+        outcome: outcome, follow: follow
+      };
+      d.suggestion = (side === 'short'
+        ? 'Short acceptance below ' + SD.U.fmtPrice(sellBelow) + ' · stop ' + SD.U.fmtPrice(stop.stop) +
+          ' · buy-back trigger above ' + SD.U.fmtPrice(buyAbove)
+        : side === 'long'
+          ? 'Long acceptance above ' + SD.U.fmtPrice(buyAbove) + ' · stop ' + SD.U.fmtPrice(stop.stop) +
+            ' · sell-below trigger ' + SD.U.fmtPrice(sellBelow)
+          : 'No trend for this shape to reverse — ' + ctx.title + '. Watch above ' + SD.U.fmtPrice(buyAbove) +
+            ' / below ' + SD.U.fmtPrice(sellBelow) + ', observation only.');
+      d.book = classBook(bars, i, d, cfg, 'hammer');
+      res.list.push(d);
+      if (nm.impl === 'bull') res.counts.bull++; else if (nm.impl === 'bear') res.counts.bear++; else res.counts.other++;
+    }
+
+    res.latest = res.list.length ? res.list[res.list.length - 1] : null;
+    for (const d of res.list) if (!d.hit && d.closed) res.armed = d;
+    res.trades = res.list.filter(d => d.book.tradeable).length;
+    res.take = res.list.filter(d => !d.hit && d.closed && d.book.tradeable).slice(-1)[0] || null;
+    /* The headline reversal is the newest print the tape resolved in the bar's favour, and a
+       volume-accepted one outranks a bare close-through even when it is older. */
+    const rev = res.list.filter(d => d.outcome === 'reversed');
+    res.reversal = rev.filter(d => d.hit.confirmed).slice(-1)[0] || rev.slice(-1)[0] || null;
+    return res;
+  }
+
+  /* ------------------------------------------------------------------ the plan book
+     Week 2 Day 1 taught a mechanical reading of exactly these two prints, and the whole point of the
+     lesson is that the shape is not the trade — the trade is the shape *plus* a checklist. So every
+     doji and every hammer the engine prints is priced twice: once by the desk's own rules (levels
+     padded by the break margin, stop from structure, target from the next confirmed swing) and once
+     by the class's rules, in this function, from the bar's raw extremes.
+
+     The class: a doji is an open and a close within a quarter of a percent; a dragonfly, gravestone,
+     long-legged or visible-body (spinning top) bar is named but never traded; the plan only goes on
+     the table after a 10-12% move ran into it; the entry is the NEXT candle through the pattern, the
+     stop is its opposite extreme and on a daily it must cost no more than 3%; the reward is 1.5 times
+     that risk and should arrive in two to three candles, held four or five. A hammer adds two more:
+     no upper shadow, and volume heavier than the previous day. On an intraday tape the money rule
+     changes — the pattern low is the stop and the aim is 1.5-1.75%, not 8-9%.
+
+     Nothing here invents a level. A gate the tape cannot answer is reported 'na', never as a pass. */
+
+  const BOOK_OCF = 0.25;        // class doji: |close - open| within this percent of the open
+  const BOOK_RUNIN = 10;        // % move required before the pattern bar
+  const BOOK_RUNIN_BARS = 12;   // the run the class watches is the couple of weeks into the bar
+  const BOOK_STOP_PCT = 3;      // a daily stop may cost no more than this
+  const BOOK_RR = 1.5;          // 1:1.5 reward, the class's own ratio
+  const BOOK_HOLD = 5;          // candles the class holds after the fill
+  const BOOK_FILL_BARS = 12;    // how long to wait for the next-candle entry
+  const BOOK_FAR = 0.15;        // "no upper shadow": the far side within 15% of the body
+  const BOOK_INTRA_PCT = 1.75;  // intraday aim, replacing the 8-9% daily expectation
+  const BOOK_DECISIVE = 1;      // less than this and the tape did not run anywhere worth reversing
+  const UNTRADED_SHAPE = { dragonfly: 1, gravestone: 1, 'long-legged': 1, spinning: 1 };
+
+  function bookNum(v, dflt, lo, hi) {
+    const x = Number(v);
+    return isFinite(x) && x >= lo && x <= hi ? x : dflt;
+  }
+
+  /* Signed % move that ran into bar i over `back` bars, measured off the close *before* the pattern —
+     a bar must never be counted as evidence for its own context. */
+  function bookRunIn(bars, i, back) {
+    if (i < 1) return NaN;
+    const j = Math.max(0, i - back), from = bars[j].c;
+    return from > 0 ? 100 * (bars[i - 1].c - from) / from : NaN;
+  }
+
+  function classBook(bars, i, d, cfg, kind) {
+    const n = bars.length, b = bars[i];
+    const side = d.side || null;
+    const runInNeed = bookNum(cfg.runInPct, BOOK_RUNIN, 0, 100);
+    const back = Math.round(bookNum(cfg.runInBars, BOOK_RUNIN_BARS, 2, 250));
+    const stopCap = bookNum(cfg.stopPct, BOOK_STOP_PCT, 0.1, 25);
+    const ocPct = b.o > 0 ? 100 * Math.abs(b.c - b.o) / b.o : NaN;
+    const runIn = bookRunIn(bars, i, back);
+    const noVol = !(b.v > 0) || !(bars[i - 1] && bars[i - 1].v > 0);
+    const step = i > 0 ? b.t - bars[i - 1].t : 0;
+    const intraday = step > 0 && step <= 16 * 60 * 1000;
+
+    /* Which way this bar points. The desk's own `side` follows the structure — an uptrend doji is a
+       continuation long — but the lesson is a reversal book: a doji that lands at the end of a fall
+       is bought, one that lands at the end of a run-up is sold. So the plan takes its direction from
+       the run the tape just made, and the structure is only asked when the bar sits in flat tape with
+       nothing to reverse. For the long-shadow family the shadow itself decides: the class trades the
+       lower shadow after a decline, and an upper-shadow bar can never be planned as a long. */
+    const decisive = isFinite(runIn) && Math.abs(runIn) >= BOOK_DECISIVE;
+    const reversal = runIn < 0 ? 'long' : 'short';
+    const shapeBias = kind === 'hammer' ? (d.family === 'lower' ? 'long' : 'short') : null;
+    const planSide = kind === 'hammer' ? shapeBias
+      : decisive ? reversal : (side || null);
+    const sideSrc = kind === 'hammer' ? 'the shadow side — the class trades the lower shadow'
+      : decisive ? 'the ' + R1(Math.abs(runIn)) + '% ' + (runIn < 0 ? 'fall' : 'rise') + ' that ran in'
+        : side ? 'the structure, because the tape ran nowhere worth reversing' : 'nothing — no run in, no trend to reverse';
+
+    /* The class takes the raw extremes: buy above the doji HIGH, stop at the doji LOW. */
+    const entry = planSide ? (planSide === 'short' ? b.l : b.h) : NaN;
+    const stop = planSide ? (planSide === 'short' ? b.h : b.l) : NaN;
+    const risk = planSide ? Math.abs(entry - stop) : NaN;
+    const cost = planSide && entry > 0 ? 100 * risk / entry : NaN;
+    const pay = intraday ? 0 : BOOK_RR * risk;
+    const target = !planSide ? NaN
+      : intraday ? (planSide === 'short' ? entry * (1 - BOOK_INTRA_PCT / 100) : entry * (1 + BOOK_INTRA_PCT / 100))
+        : (planSide === 'short' ? entry - pay : entry + pay);
+    const gainPct = planSide && entry > 0 ? Math.abs(100 * (target - entry) / entry) : NaN;
+    const costTxt = isFinite(cost) ? cost.toFixed(2) : '—';
+    const gainTxt = isFinite(gainPct) ? gainPct.toFixed(2) : '—';
+
+    const gates = [];
+    const g = (k, res, txt) => gates.push({ k: k, res: res, txt: txt });
+
+    if (!planSide) g('direction', 'na', 'No side to plan: ' + sideSrc + '.');
+    else if (kind !== 'hammer' && side && planSide !== side) g('direction', 'warn', 'The class reads this ' + planSide +
+      ' (reversing the ' + R1(Math.abs(runIn)) + '% ' + (runIn < 0 ? 'fall' : 'rise') + ' into it) while the desk\'s structure read would lean ' +
+      side + ' — both numbers are below, and the lesson takes the reversal.');
+
+    /* 1 · is this a shape the class trades at all? */
+    if (kind === 'doji') {
+      if (UNTRADED_SHAPE[d.type]) g('shape', 'no', 'A ' + d.label.toLowerCase() + ' — the lesson names this shape and does not trade it.');
+      else g('shape', 'ok', 'A cross doji: the only doji the class trades.');
+      if (isFinite(ocPct)) g('open-close', ocPct <= BOOK_OCF ? 'ok' : 'no',
+        'open and close ' + R2(ocPct) + '% apart — the class only calls ' + BOOK_OCF + '% or less a doji' +
+        (ocPct > BOOK_OCF ? '; with a body this visible it is a spinning top, and a spinning top is indecision, not a trade' : ''));
+    } else {
+      if (d.family === 'lower') g('shape', 'ok', 'Lower-shadow bar: the hammer side of the family, which is the one the class trades.');
+      else g('shape', 'warn', 'Upper-shadow bar — the lesson traded the lower-shadow hammer; an inverted hammer or shooting star is read the same way but was not in the syllabus.');
+      const body = d.body || 0;
+      const clean = body > 0 && d.farShadow <= BOOK_FAR * body;
+      g('no-upper-shadow', clean ? 'ok' : 'no', 'far shadow ' + SD.U.fmtPrice(d.farShadow) + ' against a body of ' +
+        SD.U.fmtPrice(body) + ' — the class wants none above the body');
+      g('volume-vs-previous', noVol ? 'na' : b.v > bars[i - 1].v ? 'ok' : 'no', noVol
+        ? 'This feed carries no volume on the pattern bar or the one before it — the rule cannot be measured.'
+        : 'volume ' + SD.U.fmtVolume(b.v) + ' vs ' + SD.U.fmtVolume(bars[i - 1].v) + ' the day before (' +
+          R2(b.v / bars[i - 1].v) + '×)');
+    }
+
+    /* 2 · did a real move run into it? A shape in the middle of nowhere is a rounding error. */
+    const needSign = planSide === 'short' ? 1 : -1;   // a top needs a rise behind it, a bottom needs a fall
+    if (!isFinite(runIn)) g('run-in', 'na', 'Not enough bars behind this one to measure the move that ran in.');
+    else if (!planSide) g('run-in', 'na', 'No side to reverse, so there is no run-in to demand.');
+    else if (runIn * needSign < 0) g('run-in', 'no',
+      'The move ran ' + R1(Math.abs(runIn)) + '% WITH this plan (' + (runIn > 0 ? 'up' : 'down') + ' over ' + back +
+      ' bars) — a reversal needs the tape coming from the other side, and the class reads this as a continuation.');
+    else if (Math.abs(runIn) < runInNeed) g('run-in', 'no', 'Only ' + R1(Math.abs(runIn)) + '% ran into it over ' + back +
+      ' bars; the class waits for ' + runInNeed + '-12%.');
+    else g('run-in', 'ok', R1(Math.abs(runIn)) + '% ' + (needSign < 0 ? 'fall' : 'rise') + ' into the pattern over ' + back + ' bars');
+
+    /* 3 · what does the stop cost, and does the pay justify sitting through it? */
+    if (!planSide) g('stop-budget', 'na', 'No plan, so nothing is being risked.');
+    else if (intraday) g('stop-budget', 'na', 'Intraday tape — the class uses the pattern low as the stop and aims at ' +
+      BOOK_INTRA_PCT + '%, not the 3% daily budget. It also waits for 09:30 and never enters in the first fifteen minutes.');
+    else g('stop-budget', cost <= stopCap ? 'ok' : 'no',
+      (planSide === 'short' ? 'Sell' : 'Buy') + ' ' + SD.U.fmtPrice(entry) + ', stop ' + SD.U.fmtPrice(stop) +
+      ' costs ' + costTxt + '%' + (cost <= stopCap ? ' — inside the ' + stopCap + '% daily budget.' : ' — over the ' + stopCap + '% the class allows on a daily.'));
+    if (planSide && !intraday) g('reward', gainPct >= runInNeed ? 'ok' : 'warn', '1:' + BOOK_RR + ' on this stop pays ' + gainTxt +
+      '%' + (gainPct < runInNeed ? ' — the 8-9% the lesson quotes only shows up when the pattern itself risks ~6%, so size the expectation off this bar.' : ''));
+
+    /* 4 · two rules the engine enforces by construction, stated so the reader can see them. */
+    g('next-candle', 'ok', 'The entry is taken on the bar after the pattern — never on the pattern bar itself.');
+    if (d.closed === false) g('bar-closed', 'no', 'This bar is still forming. A doji is only a doji when it closes.');
+    if (planSide === 'short') g('derivatives', 'warn', 'A short needs the F&O book. On the cash segment the honest version of this plan is "stay flat", not "sell".');
+
+    const fails = gates.filter(x => x.res === 'no').length;
+    const tradeable = !!planSide && d.closed !== false && fails === 0;
+
+    /* 5 · did the next candle actually take the level, and what did the tape do inside the hold?
+       Stop is checked before target within a bar: when one candle spans both, the class's own
+       discipline is to be out at the stop. */
+    const follow = { filled: 0, t: null, price: entry, outcome: 'not triggered', bars: 0, best: NaN, worst: NaN, gain5: NaN };
+    if (planSide) {
+      let f = -1;
+      for (let k = i + 1; k < n && k - i <= BOOK_FILL_BARS; k++) {
+        if (planSide === 'long' ? bars[k].h > entry : bars[k].l < entry) { f = k; break; }
+      }
+      if (f >= 0) {
+        follow.filled = f - i; follow.t = bars[f].t; follow.outcome = 'live';
+        for (let m = f; m < n && m - f <= BOOK_HOLD; m++) {
+          const x = bars[m];
+          const up = planSide === 'long' ? 100 * (x.h - entry) / entry : 100 * (entry - x.l) / entry;
+          const dn = planSide === 'long' ? 100 * (x.l - entry) / entry : 100 * (entry - x.h) / entry;
+          follow.best = isFinite(follow.best) ? Math.max(follow.best, up) : up;
+          follow.worst = isFinite(follow.worst) ? Math.min(follow.worst, dn) : dn;
+          const stopHit = planSide === 'long' ? x.l <= stop : x.h >= stop;
+          const payHit = planSide === 'long' ? x.h >= target : x.l <= target;
+          if (stopHit) { follow.outcome = 'stopped'; follow.bars = m - f; break; }
+          if (payHit) { follow.outcome = 'paid'; follow.bars = m - f; break; }
+          if (m === f + BOOK_HOLD || m === n - 1) follow.bars = m - f;
+        }
+        const c = bars[Math.min(n - 1, f + BOOK_HOLD)].c;
+        follow.gain5 = planSide === 'long' ? 100 * (c - entry) / entry : 100 * (entry - c) / entry;
+      } else follow.outcome = 'never triggered';
+    }
+
+    const verdict = !planSide ? 'no plan' : d.closed === false ? 'forming' : !tradeable ? 'skip'
+      : follow.outcome === 'paid' ? 'paid' : follow.outcome === 'stopped' ? 'stopped'
+        : follow.filled ? 'in trade' : 'armed';
+    const reasons = gates.filter(x => x.res === 'no').map(x => x.txt);
+
+    return { kind: kind, side: planSide, structureSide: side, sideSrc: sideSrc,
+      entry: entry, stop: stop, risk: risk, cost: cost,
+      target: target, gainPct: gainPct, rr: BOOK_RR, intraday: intraday, ocPct: ocPct,
+      runIn: runIn, runInNeed: runInNeed, back: back, stopCap: stopCap,
+      gates: gates, fails: fails, tradeable: tradeable, follow: follow, verdict: verdict,
+      reasons: reasons,
+      summary: (tradeable ? 'Class book: TAKE' : 'Class book: SKIP') + (reasons.length ? ' — ' + reasons[0] : '') +
+        (reasons.length > 1 ? ' (+' + (reasons.length - 1) + ' more)' : '') +
+        ' · ' + (planSide ? planSide + ' ' + SD.U.fmtPrice(entry) + ' / stop ' + SD.U.fmtPrice(stop) + ' / target ' + SD.U.fmtPrice(target) : 'no side') };
+  }
+
   /* ------------------------------------------------------------------ call
      One number a book can rank on, built only from evidence the engine has already proven.
      Five weighted components, each signed on its own axis, so a bullish swing sequence and a
@@ -781,6 +1356,21 @@ SD.Analysis = (function () {
     if (gated) conf -= 15;
     const confidence = SD.U.round(C(conf, 5, 92), 0);
 
+    /* The plan book and the score answer different questions, so the verdict says both: the score is
+       the stance the structure supports, the book is the entry a pattern would justify. A plan that
+       points the other way from the stance is the interesting case and gets said out loud. */
+    const plan = [model.dojis && model.dojis.take, model.hammers && model.hammers.take].filter(Boolean)
+      .sort((a, b) => b.i - a.i)[0];
+    if (plan) {
+      const agrees = plan.book.side === (st.tone === 'bull' ? 'long' : st.tone === 'bear' ? 'short' : null);
+      notes.push('Class book has a live ' + plan.label.toLowerCase() + ' entry from ' + plan.date +
+        ' (' + plan.ago + ' bars ago): ' + plan.book.side + ' ' +
+        SD.U.fmtPrice(plan.book.entry) + ', stop ' + SD.U.fmtPrice(plan.book.stop) + ' (' + R2(plan.book.cost) +
+        '%), target ' + SD.U.fmtPrice(plan.book.target) + ' — ' + (agrees
+          ? 'the same side the structure favours'
+          : 'against the structure read, so the lesson would take it only if the level still breaks') + '.');
+    }
+
     const trendLabel = dir === 'up' ? 'Higher' : dir === 'down' ? 'Lower' : 'Sideways';
     const trendTxt = trendLabel + (isFinite(slope)
       ? ' · ' + (slope > 0.0005 ? 'rising' : slope < -0.0005 ? 'falling' : 'flat') + ' trendline at ' + R3(slope) + ' ATR/bar'
@@ -804,5 +1394,9 @@ SD.Analysis = (function () {
   function R2(v) { return isFinite(v) ? SD.U.round(v, 2) : '—'; }
   function R3(v) { return isFinite(v) ? SD.U.round(v, 3) : '—'; }
 
-  return { run, atr, findPivots, closeQuality, volumeProfile, scoreStructure, fitTrendline, trendlines, call };
+  return { run, atr, findPivots, closeQuality, volumeProfile, scoreStructure, fitTrendline, trendlines, call,
+    dojis: scanDojis, hammers: scanHammers, hammerShape: hammerShape, dojiShape: dojiShape,
+    book: classBook, BOOK: { ocf: BOOK_OCF, runIn: BOOK_RUNIN, runInBars: BOOK_RUNIN_BARS, stopPct: BOOK_STOP_PCT,
+      rr: BOOK_RR, hold: BOOK_HOLD, fill: BOOK_FILL_BARS, far: BOOK_FAR, intraPct: BOOK_INTRA_PCT,
+      decisive: BOOK_DECISIVE, untraded: UNTRADED_SHAPE } };
 })();

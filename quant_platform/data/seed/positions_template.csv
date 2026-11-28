@@ -1,0 +1,3 @@
+instrument,quantity,average_cost,account,currency,opened_on,note
+REPLACE-WITH-A-NAME-THE-DESK-HAS,25,1240.50,primary,INR,2026-03-02,one row per position you actually hold
+REPLACE-THIS-ONE-TOO,10,,,,,a blank average_cost means unknown and replaces a stored cost rather than keeping it

@@ -1,0 +1,3 @@
+ticker,status,sources,primary,bars,last close,median |1d| %,epoch chosen,epochs run,DA 1s,skill 1s,edge 1s/5s/21s,call +1d,call +3d,call +1w,call +1m
+RELIANCE.NS,ok,2/4,yahoo-lib,2931,1344.8,0.9,1,2,0.496,-0.01,0/0/0,HOLD,HOLD,HOLD,HOLD
+AAPL,ok,2/4,yahoo-lib,2986,353.19,0.86,1,2,0.515,-0.017,0/1/1,HOLD,HOLD,BUY,BUY

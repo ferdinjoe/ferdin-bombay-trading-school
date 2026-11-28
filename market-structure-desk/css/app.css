@@ -25,7 +25,7 @@ html,body{height:100%}
 body{
   margin:0;background:var(--bg);color:var(--ink);
   font:13px/1.45 var(--sans);
-  display:grid;grid-template-rows:auto auto 1fr auto auto;
+  display:grid;grid-template-rows:auto 1fr auto auto;
   min-height:100vh;
 }
 h2,h3{margin:0;font-size:13px;font-weight:600;letter-spacing:.02em}
@@ -37,30 +37,43 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
 .sep{width:1px;height:13px;background:var(--line2);display:inline-block}
 
 /* ---------- topbar ---------- */
+/* Two rows, no wrapping surprises: the controls sit on line 1, the tape's own readouts on line 2.
+   A wrapping flex row was tried first and it cost 180px at 1280x800 — the quote strip fell onto a
+   third line of its own and the row grew by whatever its tallest cell needed. Fixed grid areas keep
+   the header at ~70px, and every child still gets its own line once the window is narrow.
+   The status chip and the quote strip share one grid area inside a flex wrapper (.hdr-line) rather
+   than being two areas of their own: a grid sizes an auto column to the *max-content* of anything
+   spanning it, so the 449px chip and the 980px strip inflated the brand and tabs columns until the
+   ticker box was pinned at its minimum width. */
 .topbar{
-  display:flex;align-items:center;gap:18px;flex-wrap:wrap;
-  padding:10px 16px;background:linear-gradient(180deg,#101720,#0b1017);
+  display:grid;
+  grid-template-columns:auto minmax(200px,1fr) auto auto;
+  grid-template-areas:
+    "brand search tabs right"
+    "line  line   line line";
+  align-items:center;gap:6px 12px;padding:6px 14px;
+  background:linear-gradient(180deg,#101720,#0b1017);
   border-bottom:1px solid var(--line);
 }
-.brand{display:flex;align-items:center;gap:10px;min-width:190px}
+.brand{grid-area:brand;display:flex;align-items:center;gap:9px;min-width:0}
 .brand-mark{
-  width:30px;height:30px;border-radius:6px;display:grid;place-items:center;
-  background:var(--accent-soft);color:var(--accent);font:700 12px var(--mono);
+  width:28px;height:28px;border-radius:6px;display:grid;place-items:center;
+  background:var(--accent-soft);color:var(--accent);font:700 11.5px var(--mono);
   border:1px solid rgba(242,181,60,.35);
 }
-.brand-txt{display:flex;flex-direction:column;line-height:1.15}
-.brand-txt strong{font-size:13.5px;letter-spacing:.03em}
-.brand-txt em{font-style:normal;font-size:10.5px;color:var(--ink-mute)}
+.brand-txt{display:flex;flex-direction:column;line-height:1.1;min-width:0}
+.brand-txt strong{font-size:12.5px;letter-spacing:.03em}
+.brand-txt em{font-style:normal;font-size:9.5px;color:var(--ink-mute)}
 
-.symbol-search{position:relative;display:flex;gap:6px;flex:1;max-width:560px;min-width:280px}
+.symbol-search{grid-area:search;position:relative;display:flex;gap:5px;flex:1;max-width:520px;min-width:0}
 .symbol-search input{
-  flex:1;background:var(--bg2);border:1px solid var(--line2);border-radius:6px;
-  padding:8px 11px;color:var(--ink);font-size:13px;letter-spacing:.03em;
+  flex:1;min-width:0;background:var(--bg2);border:1px solid var(--line2);border-radius:6px;
+  padding:5px 10px;color:var(--ink);font-size:12.5px;letter-spacing:.03em;
 }
 .symbol-search input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .symbol-search button{
-  background:var(--accent);border:0;color:#161208;font-weight:700;
-  padding:0 18px;border-radius:6px;cursor:pointer;
+  background:var(--accent);border:0;color:#161208;font-weight:700;font-size:12px;
+  padding:0 14px;border-radius:6px;cursor:pointer;
 }
 .symbol-search button:hover{filter:brightness(1.08)}
 .symbol-hint{
@@ -69,20 +82,34 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
   padding:4px 9px;font-size:11px;color:var(--ink-dim);box-shadow:0 8px 24px rgba(0,0,0,.5);
 }
 
-.quote-strip{display:flex;gap:6px;flex-wrap:wrap}
-.qs-cell{
-  display:flex;flex-direction:column;gap:1px;min-width:96px;
-  padding:5px 10px;background:var(--panel);border:1px solid var(--line);border-radius:6px;
+/* The tape's readouts, on their own header line: status at the left, quote strip at the right.
+   flex-wrap is the safety valve — if a name plus four prices cannot fit beside the chip, the strip
+   drops to a second line rather than clipping a number. */
+.hdr-line{
+  grid-area:line;display:flex;align-items:center;justify-content:space-between;
+  gap:5px 12px;flex-wrap:wrap;min-width:0;
 }
-.qs-k{font-size:9.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--ink-mute)}
-.qs-v{font:12.5px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+/* The chip keeps its own reading first, the strip takes what is left and ellipsises a value rather
+   than pushing the pair onto a second header line. */
+.hdr-line>.tape-chip{flex:0 1 auto}
+.hdr-line>.quote-strip{flex:1 1 auto}
+.quote-strip{display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;min-width:0}
+/* Label and value on one line: stacked, five cells came to 46px tall and the whole header with them. */
+.qs-cell{
+  display:flex;align-items:baseline;gap:5px;min-width:0;
+  padding:2px 8px;background:var(--panel);border:1px solid var(--line);border-radius:5px;
+}
+.qs-k{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-mute);flex:none}
+.qs-v{font:11.5px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:148px}
 .qs-v.pos{color:var(--up)}.qs-v.neg{color:var(--down)}
-/* The company name is the widest string in the strip: it breaks inside its cell rather than being
-   ellipsised, because the name is the thing the class is reading out. */
-#qsName{max-width:280px;white-space:normal;overflow-wrap:anywhere}
+.qs-sub{color:var(--ink-mute);font-size:10px}
+/* The instrument cell carries the company name the class reads aloud, so it keeps the widest track.
+   It ellipsises instead of wrapping — a wrapped name would make the whole strip two lines tall. The
+   full string, and the session string when it truncates, are on the cell's title tooltip. */
+#qsName{max-width:178px}
 .qs-full{font-weight:700;color:var(--ink)}
-.qs-cell.qs-last{min-width:150px;position:relative;overflow:hidden}
-#qsLast{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.01em;transition:color .16s ease}
+.qs-cell.qs-last{position:relative;overflow:hidden}
+#qsLast{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.01em;transition:color .16s ease}
 .qs-dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:var(--line2);margin-left:4px;vertical-align:middle}
 .qs-dot.is-on{background:var(--up);box-shadow:0 0 6px rgba(38,179,118,.85);animation:pulse 1.8s ease-in-out infinite}
 .qs-dot.is-wait{background:var(--accent);box-shadow:0 0 6px rgba(242,181,60,.7)}
@@ -101,8 +128,18 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
 @media (prefers-reduced-motion: reduce){
   .qs-cell.tick-up,.qs-cell.tick-down,.qs-dot.is-on{animation:none}
 }
-.topbar-right{display:flex;align-items:center;gap:10px;margin-left:auto}
-.badge{font:700 10px var(--mono);letter-spacing:.08em;padding:4px 9px;border-radius:20px;border:1px solid}
+.topbar-right{grid-area:right;display:flex;align-items:center;gap:8px;min-width:0;justify-self:end}
+/* The tape chip is the desk's own freshness line. It breaks between its parts rather than truncating
+   or squeezing: as a footer flex item it used to grow the band from 26px to 65px and cover the rows
+   of whichever tab was open. */
+.tape-chip{
+  display:flex;align-items:center;flex-wrap:wrap;gap:3px 8px;min-width:0;
+  font:10px var(--mono);color:var(--ink-dim);
+  padding:2px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg2);
+}
+.tape-chip>span{white-space:nowrap}
+.tape-chip .sep{flex:0 0 auto;align-self:center}
+.badge{font:700 10px var(--mono);letter-spacing:.08em;padding:3px 8px;border-radius:20px;border:1px solid}
 .badge-live{color:var(--up);border-color:rgba(38,179,118,.4);background:var(--up-soft)}
 .badge-live.is-off{color:var(--ink-mute);border-color:var(--line2);background:#141a22}
 .badge-live::before{content:"●";margin-right:5px;animation:pulse 1.8s ease-in-out infinite}
@@ -110,16 +147,38 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
 @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
 .ghost-btn{
   background:#141b24;border:1px solid var(--line2);border-radius:6px;
-  padding:6px 12px;cursor:pointer;color:var(--ink-dim);font-size:12px;
+  padding:5px 10px;cursor:pointer;color:var(--ink-dim);font-size:11.5px;
 }
 .ghost-btn:hover{border-color:var(--accent);color:var(--ink)}
 .ghost-btn.sm{padding:3px 9px;font-size:11px}
+/* A panel button that cannot act yet must look inert — "Start replay" while a replay is already
+   running reads as a broken feed otherwise. */
+.ghost-btn:disabled{opacity:.38;cursor:default}
+.ghost-btn:disabled:hover{border-color:var(--line2);color:var(--ink-dim)}
+
+/* Below 1100 px the two-line header can no longer hold brand + search + six tabs + LIVE/Settings on
+   one line without squeezing the ticker box, so every block gets its own row. The tabs stay one row:
+   each button flexes, which is also what the phone rule does. */
+@media (max-width:1100px){
+  .topbar{
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-areas:
+      "brand  right"
+      "search search"
+      "tabs   tabs"
+      "line   line";
+    gap:5px 10px;
+  }
+  .symbol-search{max-width:none}
+  .hdr-line>.quote-strip{flex:1 1 auto}
+  .vt-btn{flex:1;justify-content:center;min-width:0}
+}
 
 /* ---------- view tabs ---------- */
-.view-tabs{display:flex;border:1px solid var(--line2);border-radius:7px;overflow:hidden;flex:none}
+.view-tabs{grid-area:tabs;display:flex;border:1px solid var(--line2);border-radius:7px;overflow:hidden;flex:none}
 .vt-btn{
-  background:#0f151d;border:0;padding:7px 14px;cursor:pointer;
-  color:var(--ink-mute);font-size:12px;letter-spacing:.02em;display:flex;align-items:center;gap:6px;
+  background:#0f151d;border:0;padding:5px 11px;cursor:pointer;
+  color:var(--ink-mute);font-size:11.5px;letter-spacing:.02em;display:flex;align-items:center;gap:5px;
 }
 .vt-btn+.vt-btn{border-left:1px solid var(--line2)}
 .vt-btn:hover{color:var(--ink)}
@@ -132,15 +191,15 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
 
 /* ---------- timeline ---------- */
 .timeline-bar{
-  display:flex;gap:20px;align-items:center;flex-wrap:wrap;
-  padding:8px 16px;background:var(--bg2);border-bottom:1px solid var(--line);
+  display:flex;gap:14px;align-items:center;flex-wrap:wrap;
+  padding:6px 14px;background:var(--bg2);border-bottom:1px solid var(--line);
 }
-.tl-group{display:flex;align-items:center;gap:8px}
-.tl-label{font-size:9.5px;text-transform:uppercase;letter-spacing:.1em;color:var(--ink-mute)}
+.tl-group{display:flex;align-items:center;gap:7px}
+.tl-label{font-size:9px;text-transform:uppercase;letter-spacing:.1em;color:var(--ink-mute)}
 .tl-chips{display:flex;gap:4px;flex-wrap:wrap}
 .chip{
   background:#10161e;border:1px solid var(--line2);color:var(--ink-dim);
-  padding:5px 10px;border-radius:5px;cursor:pointer;font:11.5px var(--mono);
+  padding:5px 9px;border-radius:5px;cursor:pointer;font:11px var(--mono);
 }
 .chip:hover{color:var(--ink);border-color:var(--ink-mute)}
 .chip.is-on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:700}
@@ -163,27 +222,107 @@ code,textarea,input,select,table,.mono{font-family:var(--mono)}
 }
 .tl-dash{color:var(--ink-mute)}
 
+/* The session window is two rows by design: the top one is the one-click hourly read, the one under it
+   is the same window typed by hand, and `.tl-win` stacks them inside the group so the bar does not gain
+   a third row at a laptop width. */
+.tl-win{display:flex;flex-direction:column;gap:5px}
+.tl-label small{display:block;font-size:8.5px;letter-spacing:.04em;text-transform:none;opacity:.72;margin-top:2px}
+.chip-preset{padding:3px 7px;font-size:10.5px;white-space:nowrap}
+.tl-lead{display:flex;align-items:center;gap:4px;color:var(--ink-dim)}
+.tl-lead-k{font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-mute)}
+
 /* ---------- workspace ---------- */
 /* The Desk's nav + main are wrapped only so [hidden] can switch them as a pair; display:contents
    keeps them direct grid items of the body, so the row tracks still apply. */
 #deskView{display:contents}
-body[data-view="watch"],body[data-view="scan"]{grid-template-rows:auto 1fr auto auto}
-body[data-view="watch"] .quote-strip,body[data-view="scan"] .quote-strip{display:none}
-.workspace{display:grid;grid-template-columns:minmax(0,1fr) var(--rail-w);gap:12px;padding:12px;align-items:start}
-@media (max-width:1180px){
-  .workspace{grid-template-columns:1fr}
-  :root{--rail-w:auto}
-}
-.chart-col{display:flex;flex-direction:column;gap:10px;min-width:0}
-.chart-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+/* The Desk is the only tab whose timeline strip and workspace are grid rows of their own, so it is the
+   only one that needs the five-row template. Every other tab is a single view between the header and
+   the disclaimer, and the default template puts that view in the 1fr row — which leaves the footer at
+   its own 26px. Holdings used to land in an auto row, handing the 1fr to the disclaimer band and
+   stretching it to 117px over the bottom of the book. */
+body[data-view="desk"]{grid-template-rows:auto auto 1fr auto auto}
+body[data-view="watch"] .quote-strip,body[data-view="scan"] .quote-strip,
+body[data-view="screen"] .quote-strip,body[data-view="trends"] .quote-strip{display:none}
+/* One column: the Desk's ledgers and read-outs moved from a fixed rail beside the tape into panels
+   under it, so the chart gets the whole width and nothing is squeezed by a 392 px sidebar. */
+.workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px;align-items:start}
+.chart-col{display:flex;flex-direction:column;gap:8px;min-width:0}
+.chart-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .seg{display:flex;border:1px solid var(--line2);border-radius:6px;overflow:hidden}
-.seg-btn{background:#0f151d;border:0;padding:5px 12px;cursor:pointer;color:var(--ink-mute);font-size:11.5px}
+.seg-btn{background:#0f151d;border:0;padding:4px 10px;cursor:pointer;color:var(--ink-mute);font-size:11px}
 .seg-btn+.seg-btn{border-left:1px solid var(--line2)}
 .seg-btn.is-on{background:var(--panel2);color:var(--ink);box-shadow:inset 0 -2px 0 var(--accent)}
-.toggles{display:flex;gap:12px;flex-wrap:wrap}
+.toggles{display:flex;gap:3px;flex-wrap:wrap}
 .tgl{display:flex;align-items:center;gap:5px;font-size:11.5px;color:var(--ink-dim);cursor:pointer}
 .tgl input{accent-color:var(--accent);width:12px;height:12px}
 .chart-meta{margin-left:auto;display:flex;gap:12px;font:11px var(--mono);color:var(--ink-mute)}
+
+/* ---------- icon system ----------
+   A glyph-only button must still say what it is: every one of them carries its words in the DOM as
+   `.ic-txt` (read out by a screen reader, found by a text search, never painted) and in the native
+   `title` (painted by the browser on hover, so no CSS chip is added and no tooltip is doubled).
+   Consequence for the JS: state changes rewrite `.ic-txt` and swap the slot, never textContent —
+   assigning textContent would delete the <svg> along with the label. */
+.ic{width:14px;height:14px;display:block;flex:none;fill:none;stroke:currentColor;stroke-width:1.3;
+  stroke-linecap:round;stroke-linejoin:round}
+.dt-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;color:inherit;line-height:0}
+.ic-txt{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+/* One button shape for every glyph control: the nine overlay toggles, the replay transport, the
+   drawing tools and the drawing options. `input` is hidden because the label *is* the control —
+   the pressed look comes from `:has(input:checked)`, and `:focus-within` keeps the keyboard ring. */
+.ic-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-width:25px;height:25px;padding:0 5px;cursor:pointer;
+  background:#0f151d;border:1px solid var(--line2);border-radius:5px;color:var(--ink-dim);font:11px var(--sans)}
+.ic-btn:hover{border-color:var(--ink-mute);color:var(--ink)}
+.ic-btn.is-on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.ic-btn:has(input:checked){background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.ic-btn:has(input:checked):hover{color:var(--ink)}
+.ic-btn:disabled{opacity:.38;cursor:default}
+.ic-btn:disabled:hover{border-color:var(--line2);color:var(--ink-dim)}
+.ic-btn:focus-within,.ic-btn:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+.ic-btn input[type=checkbox]{position:absolute;opacity:0;width:0;height:0;pointer-events:none}
+.ic-btn.xs{width:24px;min-width:24px;height:22px;padding:0}
+.ic-btn.draw-tool{width:25px;min-width:25px;padding:0}
+/* Replay and snapshot keep their words: two controls on a toolbar are cheap to read, and "which
+   button rewinds the tape" is the one question a first-time trader should not have to guess. */
+.ic-act{display:inline-flex;align-items:center;gap:5px;background:#141b24;border:1px solid var(--line2);
+  border-radius:6px;padding:4px 10px;cursor:pointer;color:var(--ink-dim);font:11.5px var(--sans)}
+.ic-act:hover{border-color:var(--accent);color:var(--ink)}
+.ic-act:disabled{opacity:.45;cursor:default}
+.ic-act .ic-txt{position:static;width:auto;height:auto;margin:0;overflow:visible;clip:auto;
+  clip-path:none;white-space:normal;border:0}
+.ic-lead{display:inline-flex;align-items:center;gap:5px;color:var(--ink-mute);font-size:11px}
+
+/* ---------- desk panels ----------
+   Five groups, one open at a time, each a card grid that packs as many columns as the width allows.
+   `minmax(330px,1fr)` is the floor a signal list needs to stay readable; below that the grid falls
+   back to one column instead of clipping a price. `hidden` is set by the JS alongside `.is-on`, so a
+   script error cannot open two panels at once. */
+.desk-tabs{display:flex;gap:4px;flex-wrap:wrap;padding:4px;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.dt-btn{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;cursor:pointer;
+  background:#0f151d;border:1px solid var(--line2);border-radius:6px;color:var(--ink-mute);font:11.5px var(--sans)}
+.dt-btn:hover{color:var(--ink);border-color:var(--ink-mute)}
+.dt-btn.is-on{background:var(--panel2);border-color:var(--accent);color:var(--ink);font-weight:600;
+  box-shadow:inset 0 -2px 0 var(--accent)}
+.dt-btn:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
+.dt-c{font-style:normal;font:700 10px var(--mono);color:var(--accent);background:var(--accent-soft);
+  padding:1px 6px;border-radius:9px;min-width:17px;text-align:center}
+.dt-c:empty{display:none}
+.dt-btn:not(.is-on) .dt-c{color:var(--ink-mute);background:#18202b}
+.desk-panels{min-width:0}
+.dp{display:none;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:10px;align-items:start;min-width:0}
+.dp.is-on{display:grid}
+.dp[hidden]{display:none !important}
+.dp .card,.dp .table-card,.dp .verdict-card{min-width:0}
+/* The first panel leads with the verdict, so it earns the widest slot when one is spare. */
+.dp[data-dp="read"] .verdict-card{grid-column:1/-1}
+@media (max-width:760px){
+  .dp{grid-template-columns:minmax(0,1fr)}
+  .dt-btn{flex:1;justify-content:center;min-width:0;padding:5px 6px}
+  .dt-btn>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
 
 .chart-wrap{
   position:relative;background:var(--panel);border:1px solid var(--line);border-radius:8px;
@@ -209,8 +348,6 @@ body[data-view="watch"] .quote-strip,body[data-view="scan"] .quote-strip{display
 .axis-note{font:10.5px var(--mono);color:var(--ink-mute);padding:0 2px}
 
 /* ---------- tables ---------- */
-.tables{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-@media (max-width:900px){.tables{grid-template-columns:1fr}}
 .table-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 10px;min-width:0}
 .table-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
 .table-scroll{max-height:230px;overflow:auto}
@@ -234,11 +371,12 @@ tbody tr:hover td{background:#151d27}
 .pill.warn{background:var(--accent-soft);color:var(--accent)}
 .pill.info{background:rgba(75,163,216,.14);color:var(--info)}
 
-/* ---------- rail ---------- */
-.rail{display:flex;flex-direction:column;gap:11px;min-width:0}
-.card,.verdict-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:11px 12px}
-.card-title{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.card-foot{margin:8px 0 0;font-size:10.5px;color:var(--ink-mute);line-height:1.5}
+/* ---------- cards ----------
+   `.rail` is gone with the rail: these cards now sit in the Desk panels below the tape, which lay
+   them out, and the Books rail has its own `.bk-rail`. */
+.card,.verdict-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
+.card-title{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.card-foot{margin:7px 0 0;font-size:10.5px;color:var(--ink-mute);line-height:1.5}
 .tag{margin-left:auto;font:700 10px var(--mono);padding:2px 7px;border-radius:10px}
 .tag-ok{background:var(--up-soft);color:var(--up)}
 .tag-warn{background:var(--accent-soft);color:var(--accent)}
@@ -273,6 +411,38 @@ tbody tr:hover td{background:#151d27}
 .sig-b{margin-top:3px;font-size:11px;color:var(--ink-dim);line-height:1.55}
 .sig-m{display:flex;gap:9px;flex-wrap:wrap;margin-top:5px;font:10.5px var(--mono);color:var(--ink-mute)}
 .sig-m b{color:var(--ink)}
+/* The Week 2 plan book, printed under the desk's own numbers on the same candle. It reads as a
+   separate card because it is a separate question: the class trades the bar, the desk trades the
+   structure. A skip has to be as legible as a trade — the reason is the lesson. */
+.book{
+  margin-top:6px;padding:6px 8px;border:1px solid var(--line2);border-left-width:3px;border-radius:6px;
+  background:#0e141c;display:flex;flex-direction:column;gap:3px;
+  font:10.5px/1.5 var(--mono);color:var(--ink-dim);white-space:normal;overflow-wrap:anywhere;
+}
+.book.bull{border-left-color:var(--up)}
+.book.bear{border-left-color:var(--down)}
+.book.warn{border-left-color:var(--accent)}
+.book-tag{
+  align-self:flex-start;font:9px var(--sans);letter-spacing:.08em;text-transform:uppercase;
+  border-radius:4px;padding:2px 6px;background:var(--panel2);color:var(--ink-mute);
+}
+.book.bull .book-tag{color:var(--up);background:var(--up-soft)}
+.book.bear .book-tag{color:var(--down);background:var(--down-soft)}
+.book.warn .book-tag{color:var(--accent);background:var(--accent-soft)}
+.book b{color:var(--ink)}
+.book .muted{color:var(--ink-mute)}
+/* One row per gate in the Scan ledger's plan book. `no` and `warn` must be findable at a glance in a
+   long list of sentences, so the severity carries the left rule, not the text colour alone. */
+.book-g{border-left:2px solid var(--line2);padding-left:6px;margin-top:2px}
+.book-g.g-ok{border-left-color:var(--up);color:var(--ink-mute)}
+.book-g.g-no{border-left-color:var(--down);color:var(--ink-dim)}
+.book-g.g-warn{border-left-color:var(--accent);color:var(--ink-dim)}
+.book-g.g-na{border-left-color:var(--line2);color:var(--ink-mute);font-style:italic}
+/* The three numbers a doji produces, read as one line: buy above / sell below / stop. */
+.doji-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:6px 0 2px}
+.doji-nums>div{background:#0c1117;border:1px solid var(--line2);border-radius:6px;padding:4px 6px;min-width:0}
+.doji-nums span{display:block;font:9.5px var(--sans);color:var(--ink-mute);letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.doji-nums b{display:block;font:11.5px var(--mono);color:var(--ink);white-space:nowrap}
 .notes{margin:0;padding-left:15px;font-size:11.5px;color:var(--ink-dim);line-height:1.65}
 .notes li.warn{color:var(--accent)}
 .card-disclose summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--ink-dim)}
@@ -284,26 +454,26 @@ tbody tr:hover td{background:#151d27}
 .btn-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 
 /* ---------- watchlist view ---------- */
-.watch-view{display:flex;flex-direction:column;gap:10px;padding:12px;min-height:0;min-width:0;overflow:hidden}
+.watch-view{display:flex;flex-direction:column;gap:8px;padding:9px 11px;min-height:0;min-width:0;overflow:hidden}
 .watch-bar{
-  display:flex;flex-direction:column;gap:8px;flex:none;
-  background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 11px;
+  display:flex;flex-direction:column;gap:6px;flex:none;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px;
 }
 .watch-markets{display:flex;gap:4px;flex-wrap:wrap}
 .wm-btn{
-  display:flex;align-items:center;gap:6px;cursor:pointer;
+  display:flex;align-items:center;gap:5px;cursor:pointer;
   background:#10161e;border:1px solid var(--line2);border-radius:5px;
-  padding:5px 11px;color:var(--ink-mute);font-size:11.5px;letter-spacing:.02em;
+  padding:4px 10px;color:var(--ink-mute);font-size:11px;letter-spacing:.02em;
 }
 .wm-btn:hover{color:var(--ink);border-color:var(--ink-mute)}
 .wm-btn.is-on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent);font-weight:600}
 .wm-n{font:700 10px var(--mono);color:var(--ink-mute);background:#18202b;padding:1px 6px;border-radius:8px;min-width:16px;text-align:center}
 .wm-btn.is-on .wm-n{color:var(--accent);background:rgba(242,181,60,.18)}
-.watch-ctl{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
+.watch-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .watch-add{display:flex;gap:6px;flex:1 1 320px;min-width:0}
 .watch-add input{
   flex:1;min-width:0;background:var(--bg2);border:1px solid var(--line2);border-radius:6px;
-  padding:7px 10px;color:var(--ink);font:12.5px var(--mono);letter-spacing:.02em;
+  padding:5px 10px;color:var(--ink);font:12px var(--mono);letter-spacing:.02em;
 }
 .watch-add input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .watch-add button{
@@ -311,10 +481,15 @@ tbody tr:hover td{background:#151d27}
   padding:0 16px;border-radius:6px;cursor:pointer;font-size:12.5px;
 }
 .watch-add button:hover{filter:brightness(1.08)}
-.watch-fld{display:flex;flex-direction:column;gap:2px;font-size:10px;color:var(--ink-mute);text-transform:uppercase;letter-spacing:.07em}
+/* One line per field: label sits left of its control at every width. Stacking the label above cost
+   ~16px per field, which is what made the Scan, Holdings, Screen and Books bars 190-236px tall. */
+.watch-fld{display:flex;flex-direction:row;align-items:center;gap:6px;font-size:10px;color:var(--ink-mute);text-transform:uppercase;letter-spacing:.07em}
+.watch-fld>span{white-space:nowrap;flex:none}
+/* 5px of vertical padding keeps every filter a real tap target (27px tall) — at 4px the selects read
+   as labels on a phone and the row only grew by 2px. */
 .watch-fld select{
   background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);
-  padding:5px 7px;font:11.5px var(--mono);color-scheme:dark;
+  padding:5px 7px;font:11px var(--mono);color-scheme:dark;min-width:0;
 }
 .watch-status{margin-left:auto;font:11px var(--mono);color:var(--ink-mute);white-space:nowrap}
 .watch-stack{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:2px}
@@ -354,18 +529,24 @@ tbody tr:hover td{background:#151d27}
 .wl-row.is-err .wl-note{color:var(--down)}
 
 /* ---------- scan view ---------- */
-.scan-view{display:flex;flex-direction:column;gap:10px;padding:12px;min-height:0;min-width:0;overflow:hidden}
-.scan-bar{display:flex;flex-direction:column;gap:8px;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
-.scan-ctl{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}
+.scan-view{display:flex;flex-direction:column;gap:8px;padding:9px 11px;min-height:0;min-width:0;overflow:hidden}
+.scan-bar{display:flex;flex-direction:column;gap:6px;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.scan-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .scan-status{margin-left:auto;font:11px var(--mono);color:var(--ink-mute)}
 .scan-tally{font:11px var(--mono);color:var(--ink-dim);white-space:nowrap}
-.scan-hint{font-size:10.5px;line-height:1.5;flex:1 1 320px;min-width:0}
+.scan-hint{font-size:10.5px;line-height:1.5}
+/* The long score note and the long relay note used to sit inside their toolbar as permanent 79px
+   blocks — 162px of Scan bar for a table that shows eight rows. Both are folds now, and .hld-sum is
+   the shared summary style for every fold on the desk: the summary itself states the score weights
+   and names each thing the body explains. */
+.sc-help{flex:1 1 100%;min-width:0;border-top:1px solid var(--line)}
+.sc-helpbody{padding:1px 0 5px}
 .scan-scroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .scan-table{width:100%;min-width:980px;border-collapse:collapse;font-size:12px}
 .sc-cap{caption-side:top;padding:8px 10px;text-align:left;font-size:11px;color:var(--ink-dim);background:var(--panel2);border-bottom:1px solid var(--line)}
 .scan-table th{
   position:sticky;top:0;z-index:2;background:#141c26;border-bottom:1px solid var(--line2);
-  padding:7px 9px;text-align:left;font:600 10px var(--sans);letter-spacing:.08em;text-transform:uppercase;
+  padding:5px 8px;text-align:left;font:600 10px var(--sans);letter-spacing:.08em;text-transform:uppercase;
   color:var(--ink-mute);cursor:pointer;white-space:nowrap;user-select:none;
 }
 .scan-table th:hover{color:var(--ink)}
@@ -373,7 +554,7 @@ tbody tr:hover td{background:#151d27}
 .scan-table th.is-sort::after{content:" ▾";color:var(--accent)}
 .scan-table th.is-sort[aria-sort="ascending"]::after{content:" ▴"}
 .scan-table th.num,.scan-table td.num{text-align:right}
-.scan-table td{padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+.scan-table td{padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 .sc-row{cursor:pointer}
 .sc-row:nth-child(even){background:rgba(255,255,255,.014)}
 .sc-row:hover{background:var(--panel2)}
@@ -391,7 +572,7 @@ tbody tr:hover td{background:#151d27}
 .sc-name{font:10.5px var(--sans);color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 .sc-sub{display:block;font:10px var(--mono)}
 .sc-score{white-space:nowrap}
-.sc-num{font:700 14px var(--mono);display:inline-block;min-width:38px}
+.sc-num{font:700 13px var(--mono);display:inline-block;min-width:34px}
 .sc-bar{display:block;height:3px;width:74px;background:#0d1319;border:1px solid var(--line);border-radius:2px;margin-top:3px;overflow:hidden}
 .sc-bar i{display:block;height:100%}
 .sc-bar i.pos{background:var(--up)}.sc-bar i.neg{background:var(--down)}.sc-bar i.mid{background:var(--ink-mute)}
@@ -400,6 +581,13 @@ tbody tr:hover td{background:#151d27}
 .sc-mhint{display:none}
 .sc-err{color:var(--down)}
 .sc-b{color:var(--down)}
+/* Doji column — the three numbers have to stay on one line each, at mono size, without stretching
+   the table past its scroll container. */
+.sc-doji{font:10.5px/1.5 var(--mono);white-space:normal;min-width:186px}
+.dj-nums{display:block;color:var(--ink);margin-top:2px}
+.dj-nums i{font:9.5px var(--sans);color:var(--ink-mute);letter-spacing:.03em;font-style:normal}
+.dj-line{font:10px/1.5 var(--mono);color:var(--ink-dim)}
+.dj-line.muted{color:var(--ink-mute)}
 /* The stylesheet's global td{white-space:nowrap} is right for prices and wrong for prose:
    these two cells carry sentences, and nowrap turned the table into a sideways scroll. */
 .sc-det>td{white-space:normal;background:#0e141b;padding:10px 12px;border-bottom:1px solid var(--line2)}
@@ -410,6 +598,87 @@ tbody tr:hover td{background:#151d27}
 .sc-col li b{font-weight:700}
 .sc-dk{color:var(--ink)}
 .sc-gate{margin:6px 0 0;font-size:10.5px;line-height:1.5;color:var(--ink-mute);border-left:2px solid var(--accent);padding-left:8px}
+
+/* ---------- screen view — the condition screener ---------- */
+/* Rules are typed sentences, so this block is a form, not a toolbar: the condition inputs must be
+   allowed to shrink with the window (min-width:0 on every grid track) or a long sentence turns the
+   whole page into a sideways scroll. */
+.scr-rules{flex:none;display:flex;flex-direction:column;gap:6px;min-width:0;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.scr-rules-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.scr-h{margin:0;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--accent)}
+.scr-sub{font:10.5px var(--mono);color:var(--ink-mute);min-width:0}
+.scr-conds{display:flex;flex-direction:column;gap:5px;min-width:0}
+.sr-line{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:7px;align-items:center;min-width:0}
+.sr-n{font:10.5px var(--mono);color:var(--ink-mute);text-align:right}
+.sr-in{background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);
+  padding:6px 8px;font:11.5px var(--mono);min-width:0;width:100%}
+.sr-in:focus{outline:none;border-color:var(--accent)}
+.sr-rm{padding:2px 8px;font-size:14px;line-height:1}
+.scr-paste{width:100%;min-height:62px;resize:vertical;background:#0d1319;border:1px solid var(--line2);
+  border-radius:5px;color:var(--ink);padding:6px 8px;font:11.5px/1.6 var(--mono)}
+.scr-save{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.sr-name,.sr-saved{background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);
+  padding:5px 7px;font:11.5px var(--mono);color-scheme:dark;min-width:0}
+.sr-name{flex:0 1 190px}.sr-saved{flex:1 1 210px}
+.sr-cap{width:64px;background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);
+  padding:5px 7px;font:11.5px var(--mono);color-scheme:dark;min-width:0}
+.scr-ref{flex:none;border-top:1px solid var(--line);padding-top:7px}
+.scr-ref>summary{cursor:pointer;font:10.5px var(--sans);color:var(--ink-dim);letter-spacing:.03em}
+.scr-ref>summary:hover{color:var(--ink)}
+.scr-refgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;margin-top:8px;text-align:left}
+.scr-refgrid h4{margin:0 0 4px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--accent)}
+.scr-refgrid p{margin:0;font:10.5px/1.75 var(--mono);color:var(--ink-dim);overflow-wrap:anywhere}
+.scr-refgrid code{background:#0d1319;border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--ink)}
+.sr-table{min-width:1060px}
+.sr-row{cursor:pointer}
+.sr-row:nth-child(even){background:rgba(255,255,255,.014)}
+.sr-row:hover{background:var(--panel2)}
+.sr-row.is-open{background:var(--accent-soft)}
+.sr-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sr-none td{color:var(--ink-mute);font-size:11.5px;padding:18px 12px;white-space:normal}
+.sr-sym{display:flex;flex-direction:column;gap:1px;min-width:110px}
+.sr-desk{background:none;border:0;padding:0;cursor:pointer;text-align:left;color:var(--ink);
+  font:700 12.5px var(--mono);letter-spacing:.02em}
+.sr-desk:hover{color:var(--accent);text-decoration:underline}
+.sr-dbar{font:10.5px/1.6 var(--mono);color:var(--ink-dim);margin-bottom:6px;overflow-wrap:anywhere}
+.sr-dcond{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;margin:7px 0 2px}
+.sr-dnum{font:10px var(--mono);color:var(--ink-mute)}
+.sr-dcond code{background:#0d1319;border:1px solid var(--line);border-radius:3px;padding:1px 5px;
+  font:11px var(--mono);color:var(--ink);overflow-wrap:anywhere}
+.sr-dterms{margin:0 0 4px;padding-left:22px}
+.sr-dterms li{font:10.5px/1.65 var(--mono);color:var(--ink-dim);margin-bottom:2px;overflow-wrap:anywhere}
+.sr-dcall{margin-top:7px;font-size:10.5px;line-height:1.5;color:var(--ink-mute);
+  border-left:2px solid var(--accent);padding-left:8px}
+.sr-dvals{margin-top:6px;font:10.5px/1.7 var(--mono);color:var(--ink-dim)}
+.sr-dvals b{color:var(--ink)}
+.sr-dvals span{white-space:nowrap}
+
+@media (max-width:760px){
+  .scr-rules{padding:8px;gap:7px}
+  .scr-rules-head{gap:7px}
+  /* The rules editor is the only thing on this tab a thumb has to aim at, so the explanation moves
+     to the ledger and the selects go inline. */
+  .scr-sub{display:none}
+  .scr-rules-head .watch-fld{flex:1 1 auto;gap:5px;min-width:0}
+  .scr-rules-head .watch-fld select{flex:1 1 auto;min-width:0}
+  .scr-rules-head .ghost-btn{flex:1 1 auto}
+  .scr-save{gap:6px}
+  .scr-save .ghost-btn{flex:1 1 auto}
+  .sr-name{flex:1 1 120px}
+  .scr-refgrid{grid-template-columns:1fr}
+  /* Chg %, RVOL and the passing-count are all re-shown in the row ledger a tap opens, so the phone
+     table keeps the five columns a scan result is read for. The shared .scan-table narrow rules
+     already drop Chg and RVOL and switch to fixed layout. */
+  .sr-table{min-width:0}
+  .sr-table th:nth-child(6),.sr-table td:nth-child(6){display:none}
+  .sr-table th:nth-child(1){width:19%}.sr-table th:nth-child(2){width:17%}
+  .sr-table th:nth-child(5){width:12%}.sr-table th:nth-child(7){width:14%}
+  .sr-table th:nth-child(8){width:38%}
+  .sr-dcond code{font-size:10px}
+  .sr-dvals span{white-space:normal}
+  .screen-view .scan-status{width:100%}
+}
 
 /* ---------- drawer ---------- */
 .drawer{position:fixed;inset:0;z-index:40;background:rgba(4,7,10,.68);display:grid;place-items:center;padding:18px}
@@ -448,7 +717,7 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
 .toast.warn{border-left-color:var(--accent)}
 @keyframes slide{from{transform:translateX(16px);opacity:0}}
 .statusbar{
-  display:flex;align-items:center;gap:10px;padding:6px 16px;
+  display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:6px 16px;
   background:var(--bg2);border-top:1px solid var(--line);font:11px var(--mono);color:var(--ink-dim);
 }
 ::-webkit-scrollbar{width:9px;height:9px}
@@ -458,27 +727,46 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
 
 /* ---------- narrow viewports: nothing may push the page sideways ---------- */
 @media (max-width:760px){
-  .topbar{gap:10px;padding:8px 10px}
+  .topbar{gap:4px 10px;padding:5px 10px}
   .brand{min-width:0}
   .brand-txt em{display:none}
-  .symbol-search{order:5;flex:1 1 100%;max-width:none;min-width:0}
-  .quote-strip{order:4;width:100%;gap:5px}
-  .qs-cell{flex:1 1 28%;min-width:0;padding:4px 7px}
-  .qs-cell.qs-last{min-width:0}
-  .qs-v{max-width:none;font-size:11.5px}
-  #qsLast{font-size:15px}
+  .symbol-search{min-width:0}
+  /* The tape line gets its own full-width row on a phone. It wraps there without covering anything:
+     the header is an auto track and the tab below it scrolls inside its own area. */
+  .tape-chip{flex:1 1 100%;justify-content:flex-start;font-size:9.5px;gap:2px 6px;padding:2px 6px}
+  /* The disclaimer wraps to two lines at this width, so the toast stack has to clear a taller band. */
+  .toasts{bottom:78px}
+  .quote-strip{gap:4px;flex:1 1 100%}
+  .qs-cell{flex:1 1 30%;min-width:0;padding:2px 6px}
+  .qs-v{max-width:none;font-size:11px}
+  #qsLast{font-size:13px}
+  #qsName{max-width:none}
   .timeline-bar{gap:10px;padding:8px 10px}
   .tl-group{width:100%;flex-wrap:wrap}
   .tl-custom{margin-left:0}
   .tl-custom-row{flex-wrap:wrap;width:100%}
   .tl-custom-row input,.tl-custom-row select{flex:1 1 96px;min-width:0}
+  .tl-win{width:100%}
+  /* A quick window is a thumb target, not a cursor link — the presets grow to the same 30 px the
+     overlay glyphs use. */
+  .chip-preset{padding:7px 9px;font-size:11px;flex:1 1 auto}
+  /* The context select lives inside a label, so it needs its own row share rather than the label's. */
+  .tl-lead{flex:1 1 130px}
+  .tl-lead select{flex:1 1 70px}
   .workspace{padding:8px;gap:8px}
   .chart-toolbar{gap:8px}
-  .toggles{gap:8px 10px}
+  /* Touch targets: an overlay toggle is a thumb hit, not a cursor one, so the glyph squares grow and
+     the glyph itself grows with them. 3 px of gap keeps nine of them on two lines at 390 px. */
+  .toggles{gap:4px}
+  .ic-btn,.ic-btn.xs,.ic-btn.draw-tool{width:30px;min-width:30px;height:30px;padding:0}
+  .ic-btn .ic,.dt-ic .ic{width:16px;height:16px}
+  .ic-act{padding:6px 10px}
   .chart-meta{margin-left:0;width:100%}
   .drawer-body{grid-template-columns:1fr}
   .view-tabs{order:3;flex:1 1 100%}
-  .vt-btn{flex:1;justify-content:center}
+  /* Five tabs on a 390 px bar: the labels have to shrink or the strip stops being a strip. */
+  .vt-btn{flex:1;justify-content:center;padding:7px 5px;font-size:11px;gap:4px;min-width:0}
+  .vt-count{min-width:15px;padding:1px 4px;font-size:9px}
   .watch-view{padding:8px;gap:8px}
   .watch-bar{padding:8px}
   .watch-add{flex:1 1 100%}
@@ -493,29 +781,36 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
   .scan-fld,.scan-ctl .ghost-btn{flex:1 1 auto}
   /* A phone gets the table back: the weight legend lives in every row's detail panel, and the
      selects sit inline instead of stacking a label above each one. */
-  .scan-hint{display:none}
+  .scan-hint,.sc-help{display:none}
   .scan-ctl{gap:6px}
-  .scan-ctl .watch-fld{flex-direction:row;align-items:center;gap:5px}
+  .scan-ctl .watch-fld{gap:5px}
   .scan-ctl .watch-fld>span{white-space:nowrap}
   .scan-ctl .watch-fld select{flex:1 1 auto;min-width:0}
   .scan-tally{width:100%}
   /* The table has to stop being wider than the phone: auto layout can never shrink below its
      content, so a row's ledger inherited the 980px desktop min-width and you swiped sideways to
-     read the blockers. Narrow view = fixed layout, plus Chg %, RVOL and Why, which are a
-     re-derivable figure and two paragraphs. The ledger carries all of them; a row is one tap. */
+     read the blockers. Narrow view = fixed layout, and a row that keeps only what a ranking needs
+     to be read at a glance: the name, what it is worth to you, the price, the score and the action.
+     Chg %, RVOL, Trend, Doji, Hammer, Projection and Why are all re-derived in the ledger, which
+     is one tap away, and a Holding cell that wrapped into three lines would have eaten the row. */
   .scan-table{min-width:0;table-layout:fixed;font-size:11px}
-  .scan-table th:nth-child(3),.scan-table td:nth-child(3),
   .scan-table th:nth-child(4),.scan-table td:nth-child(4),
-  .scan-table th:nth-child(9),.scan-table td:nth-child(9){display:none}
-  .scan-table th:nth-child(1){width:18%}.scan-table th:nth-child(2){width:18%}
-  .scan-table th:nth-child(5){width:17%}.scan-table th:nth-child(6){width:16%}
-  .scan-table th:nth-child(7){width:13%}.scan-table th:nth-child(8){width:18%}
+  .scan-table th:nth-child(5),.scan-table td:nth-child(5),
+  .scan-table th:nth-child(6),.scan-table td:nth-child(6),
+  .scan-table th:nth-child(7),.scan-table td:nth-child(7),
+  .scan-table th:nth-child(8),.scan-table td:nth-child(8),
+  .scan-table th:nth-child(9),.scan-table td:nth-child(9),
+  .scan-table th:nth-child(12),.scan-table td:nth-child(12){display:none}
+  .scan-table th:nth-child(1){width:19%}.scan-table th:nth-child(2){width:22%}
+  .scan-table th:nth-child(3){width:14%}.scan-table th:nth-child(10){width:20%}
+  .scan-table th:nth-child(11){width:25%}
   .sc-mhint{display:block;width:100%;font-size:10px}
-  /* These three cells hold more than one token, so let them break instead of overflowing. */
-  .scan-table td:nth-child(5),.scan-table td:nth-child(6),.scan-table td:nth-child(8){white-space:normal}
+  /* These cells hold more than one token, so let them break instead of overflowing. */
+  .scan-table td:nth-child(2),.scan-table td:nth-child(3),
+  .scan-table td:nth-child(10),.scan-table td:nth-child(11){white-space:normal}
   .scan-table td{padding:6px 5px;overflow-wrap:anywhere}
   .scan-table th{white-space:normal;font-size:9px;letter-spacing:.04em;padding:6px 4px}
-  .sc-sym{min-width:0}
+  .sc-sym,.sc-hold{min-width:0}
   .sc-desk{font-size:11.5px}
   .sc-score{white-space:normal}
   .sc-num{min-width:0;font-size:13px}
@@ -523,6 +818,12 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
   .sc-venue,.sc-mkt{display:none}
   /* At 390 px a company name has no room in the ranking table; the Watchlist tab is where it reads. */
   .sc-name{display:none}
+  .sc-hold{font-size:9.5px}
+  /* A holding chip is one line on a desktop row; on a phone it has to wrap inside whatever cell
+     carries it, and a 340px cap is wider than the column it sits in. */
+  /* Qualified on purpose: a bare .hld-tag here loses to the base chip rule further down the file,
+     which kept the 250px nowrap cap and let a held tab bleed past the strip holding it. */
+  .sc-hold .hld-tag,.sr-sym .hld-tag,.wl-hold .hld-tag,.bk-tab .hld-tag{max-width:100%;margin-left:0;white-space:normal}
   /* Sub-lines are sentences too, and the global td nowrap made them overflow their cell instead
      of wrapping under the arrow. */
   .sc-sub{white-space:normal}
@@ -535,10 +836,59 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
    scroll, because a horizontally scrolling toolbar hides exactly the control the user is hunting. */
 .tb-fld select{padding:4px 6px;font-size:11px}
 .chart-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.replay-nav{display:flex;align-items:center;gap:5px;padding:2px 6px;border:1px solid rgba(242,181,60,.4);border-radius:6px;background:var(--accent-soft)}
-.replay-nav[hidden]{display:none}
+/* Replay gets its own row and its own tint, because it changes what the tape means: everything to
+   the right of the cursor has not happened yet, and that must be obvious from across the room. */
+.replay-bar{
+  flex-basis:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:5px 8px;border:1px solid rgba(242,181,60,.4);border-radius:7px;background:var(--accent-soft);
+}
+.replay-bar[hidden]{display:none}
+.rp-speed{display:flex;align-items:center;gap:4px}
+.rp-seek{flex:1 1 150px;min-width:110px;height:4px;accent-color:var(--accent);cursor:ew-resize}
 #replayPos{font-size:10.5px;color:var(--accent);white-space:nowrap}
+#replayTime{font-size:10.5px;color:var(--ink-dim);white-space:nowrap}
+.rp-play.is-on{background:var(--accent);color:#161208;border-color:var(--accent)}
+#replayBar .ghost-btn.xs:disabled{opacity:.38;cursor:default}
+#replayBar .ghost-btn.xs:disabled:hover{border-color:var(--line2);color:var(--ink-dim)}
 #replayToggle.is-on{background:var(--accent);color:#161208;border-color:var(--accent)}
+
+/* The simulator is replay's companion, so it takes the row directly under it and a different tint:
+   amber means "the tape is wound back", green means "this machine is taking positions". Deal buttons
+   are coloured by direction because a fast lecture run is driven by the B and S keys and the eye has to
+   confirm which one just fired. */
+.sim-bar{
+  flex-basis:100%;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:5px 8px;border:1px solid rgba(38,179,118,.34);border-radius:7px;background:rgba(38,179,118,.06);
+}
+.sim-bar[hidden]{display:none}
+/* The controls live in their own flow container so the read-out can be pinned to a line of its own at
+   every width — a bloter whose position line is squeezed between buttons is not readable.
+   min-width:0 is not optional: a flex item defaults to min-width:auto, which is its content width, so
+   without it the rail refuses to shrink and pushes the whole page sideways on a phone instead of
+   scrolling inside itself. */
+.sim-ctl{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sim-fld{display:flex;align-items:center;gap:4px}
+.sim-num{
+  width:64px;background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);
+  padding:3px 5px;font:10.5px var(--mono);
+}
+.sim-num:focus{outline:none;border-color:var(--info)}
+input.sim-num::-webkit-outer-spin-button,input.sim-num::-webkit-inner-spin-button{opacity:.5}
+#simFee,#simCap{width:76px}
+.sim-buy{color:var(--up);border-color:rgba(38,179,118,.55)}
+.sim-buy:hover{background:rgba(38,179,118,.14);border-color:var(--up);color:var(--up)}
+.sim-sell{color:var(--down);border-color:rgba(227,79,92,.55)}
+.sim-sell:hover{background:rgba(227,79,92,.14);border-color:var(--down);color:var(--down)}
+.sim-read{flex-basis:100%;font-size:10.5px;color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sim-read.is-long{color:var(--up)}
+.sim-read.is-short{color:var(--down)}
+#simBar .ghost-btn.xs:disabled{opacity:.38;cursor:default}
+#simBar .ghost-btn.xs:disabled:hover{border-color:var(--line2);color:var(--ink-dim)}
+.sim-stats{font-size:10.5px;color:var(--ink-dim);padding:0 10px 6px;line-height:1.45}
+#simTable .sim-open{background:var(--accent-soft)}
+#simTable .pos{color:var(--up)}
+#simTable .neg{color:var(--down)}
+#simTable td.mono{font-family:var(--mono);font-size:10px;color:var(--ink-mute);white-space:nowrap}
 
 .study-bar{flex-basis:100%;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .sb-label{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-mute);margin-right:2px}
@@ -549,6 +899,39 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
 .study-chip:hover{border-color:var(--ink-mute);color:var(--ink)}
 .study-chip.is-on{background:var(--panel2);border-color:var(--accent);color:var(--accent);box-shadow:inset 0 0 0 1px rgba(242,181,60,.25)}
 .study-chip.sb-clear{color:var(--ink-mute)}
+
+/* Drawing tools sit on their own row because fifteen of them will not share a line with the
+   overlays, and the hint has to be readable while a shape is being dragged. Each one is now a
+   `.ic-btn` square that draws the shape it lays down, so the size comes from the icon system; this
+   block only owns the selected look, which is deliberately the info blue — an active tool is a mode
+   the chart is in, not an overlay that is switched on. */
+.draw-bar{flex-basis:100%;display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-top:3px;border-top:1px dashed var(--line)}
+.db-label{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-mute)}
+.draw-tool.is-on{background:var(--panel2);border-color:var(--info);color:var(--info);box-shadow:inset 0 0 0 1px rgba(75,163,216,.3)}
+.draw-tool.is-on:hover{color:var(--ink);border-color:var(--info)}
+.draw-tool.db-none{color:var(--ink-mute)}
+.draw-swatches,.draw-widths{display:flex;gap:3px;align-items:center}
+.draw-sw{width:15px;height:15px;border-radius:4px;border:1px solid var(--line2);cursor:pointer;padding:0}
+.draw-sw:hover{border-color:var(--ink)}
+.draw-sw.is-on{border-color:var(--ink);box-shadow:0 0 0 2px rgba(216,226,238,.35)}
+.draw-w{width:18px;height:16px;display:flex;align-items:center;justify-content:center;background:#0f151d;border:1px solid var(--line2);border-radius:4px;cursor:pointer;padding:0}
+.draw-w i{display:block;width:11px;background:var(--ink-dim);border-radius:2px}
+.draw-w.is-on{border-color:var(--info)}
+.draw-w.is-on i{background:var(--info)}
+.draw-sel{background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);padding:3px 5px;font:10.5px var(--mono)}
+.db-hint,.draw-hint{flex-basis:100%;font:10.5px/1.4 var(--sans);color:var(--ink-mute)}
+/* The note is typed in place, over the bar it belongs to — a prompt() would freeze the tab mid-lesson. */
+.draw-text{
+  position:absolute;z-index:6;width:184px;background:#0d1319;border:1px solid var(--info);border-radius:5px;
+  color:var(--ink);padding:4px 6px;font:11.5px var(--mono);box-shadow:0 8px 24px rgba(0,0,0,.55);
+}
+.dt-sw{display:inline-block;width:9px;height:3px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.dt-note{color:var(--ink-dim);font:10.5px var(--mono)}
+.dt-act{white-space:nowrap;text-align:right}
+#drawTable tbody tr{cursor:pointer}
+#drawTable tbody tr.is-sel{background:var(--panel2)}
+#drawTable tbody tr.is-off td{opacity:.48}
+.ghost-btn.xs{padding:2px 6px;font-size:10px}
 
 /* Legend sits over the canvas at the top-left where the plot is empty, and never eats a click. */
 .chart-legend{
@@ -589,15 +972,248 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
   .chart-actions{order:3}
   .chart-meta{order:4;margin-left:0;width:100%}
   .alert-add input{width:70px}
+  /* Fifteen tools cannot wrap into six lines on a phone without stealing the chart, so the strip
+     becomes one scrollable rail and the hint drops to two lines. The buttons themselves are already
+     30 px squares from the 900 px rule above — a rail is only worth scrolling if the thumb can hit
+     what lands on it, and a 17 px chip on a touch screen is a coin flip. */
+  .draw-bar{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;padding-bottom:3px}
+  .draw-bar .db-hint{flex-basis:100%;order:99}
+  .draw-bar>.db-label,.draw-bar>.sep{flex:none}
+  .draw-text{width:150px}
+  .draw-sw{width:24px;height:24px}
+  .draw-w{width:26px;height:24px}
+  .draw-sel{padding:5px 6px}
+  .draw-bar .ic-btn{flex:none}
+  /* The time span, the bar count and the read-out all repeat what the chart already paints on the
+     shape itself, so on a phone the ledger keeps the three columns that are only ever in the table:
+     which tool, at what price, and the buttons. That fits 343px at 390 wide with no sideways scroll
+     and every button reachable. */
+  #drawTable th:nth-child(2),#drawTable td:nth-child(2),
+  #drawTable th:nth-child(4),#drawTable td:nth-child(4),
+  #drawTable th:nth-child(5),#drawTable td:nth-child(5){display:none}
+  #drawTable td{padding:5px 4px;white-space:nowrap}
+  #drawTable td:first-child{white-space:normal}
+  #drawTable td:nth-child(3){font-size:10px}
+  #drawTable .dt-act{display:flex;flex-wrap:nowrap;gap:2px;justify-content:flex-end;white-space:nowrap;text-align:right}
+  #drawTable .dt-act .ghost-btn.xs{min-height:26px;padding:5px 3px;font-size:10px}
+  /* On a phone the scrub bar is the control you actually use, so it takes the whole row and the
+     buttons sit above it at thumb height rather than shrinking to fit one line. */
+  .replay-bar{gap:5px}
+  .replay-bar .ghost-btn.xs{min-height:29px;padding:5px 8px}
+  .rp-seek{flex-basis:100%;order:9}
+  #replayTime{order:10}
+  /* Fourteen simulator controls cannot wrap into five lines above a chart that is already 358px tall,
+     so the bloter becomes one scrollable rail at thumb height and the position line keeps its own row —
+     the read-out is what you check between bars, so it is the one thing that never scrolls away. */
+  .sim-bar{gap:5px;padding:4px 7px}
+  .sim-ctl{flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;padding-bottom:3px}
+  .sim-ctl>*{flex:none}
+  .sim-bar .ghost-btn.xs{min-height:29px;padding:5px 8px}
+  .sim-num{min-height:29px;padding:5px 5px;font-size:11px}
+  .sim-read{white-space:normal;line-height:1.35}
+  /* The ledger on a phone is read for the outcome: which way the trade ran, what it paid, how it closed.
+     The quantity and the bar count are on the chart already, so they drop and the six that decide
+     whether the trade worked stay reachable without a sideways scroll. */
+  #simTable th:nth-child(2),#simTable td:nth-child(2),
+  #simTable th:nth-child(8),#simTable td:nth-child(8){display:none}
+  #simTable td{padding:5px 4px;white-space:nowrap}
+  #simTable td:first-child{white-space:normal}
+}
+
+/* ---------- holdings view ---------- */
+.holdings-view{overflow:auto}
+.holdings-view .scan-scroll{flex:1 0 300px}
+.hld-entry{flex:none;display:flex;flex-direction:column;gap:6px;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.hld-form{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.hld-form .watch-fld{min-width:0}
+.hld-grow{flex:1 1 170px;min-width:130px}
+.hld-in,.hld-paste{width:100%;min-width:0;background:#0d1319;border:1px solid var(--line2);border-radius:5px;color:var(--ink);padding:5px 8px;font:11px var(--mono);color-scheme:dark}
+.hld-in:focus,.hld-paste:focus{outline:none;border-color:var(--accent)}
+.hld-num{text-align:right;width:104px}
+.hld-paste-row{align-items:stretch}
+.hld-paste{flex:1 1 360px;min-height:48px;resize:vertical;line-height:1.55}
+.hld-paste-row .ghost-btn{align-self:flex-end}
+.hld-entry .scan-status{flex:1 1 220px;margin-left:0;white-space:normal;line-height:1.4;font-size:10.5px}
+/* Bulk paste and the currency legs fold: each was a permanent 30-100px block above a ledger that only
+   had room for four rows. Both summaries state what the folded panel contains, so nothing is hidden. */
+.hld-fold{flex:none;min-width:0}
+.hld-sum{cursor:pointer;list-style:none;font:10.5px/1.4 var(--mono);color:var(--ink-dim);letter-spacing:.02em;padding:5px 0}
+.hld-sum::-webkit-details-marker{display:none}
+.hld-sum::before{content:"▸ ";color:var(--accent)}
+details[open]>.hld-sum::before{content:"▾ "}
+.hld-sum:hover{color:var(--ink)}
+.hld-sum b.neg{color:var(--down)}
+.hld-summary{flex:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:6px;min-width:0}
+/* One line per card, label left and figure right: stacked, six cards in a row each ~200 px wide and
+   every value wrapped to a second or third line, which cost the table two rows. The sentences that
+   used to sit under a figure are on the card's tooltip now. */
+.hld-card{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 9px;min-width:0;padding:5px 10px;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;font:10.5px/1.35 var(--mono);overflow-wrap:anywhere}
+.hld-card>span{flex:0 1 auto;min-width:0}
+.hld-card>b{font-size:12.5px;margin-left:auto;text-align:right;white-space:nowrap}
+.hld-note{grid-column:1/-1;color:var(--accent);font-size:10.5px}
+.hld-fx{flex:none;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+.hld-fx:empty{display:none}
+.hld-fx[open]{padding-bottom:7px}
+.hld-fxhead{padding:4px 0 3px;font:10px/1.4 var(--mono);color:var(--ink-mute)}
+.hld-fxrow{display:grid;grid-template-columns:40px minmax(125px,.9fr) minmax(150px,1.1fr) minmax(120px,.8fr) minmax(125px,.9fr);
+  gap:4px 10px;align-items:center;padding:3px 0;border-top:1px solid var(--line);font:10.5px/1.35 var(--mono);min-width:0}
+.hld-fxrow>span:last-child{font-size:9.5px}
+.hld-fxmanual{display:flex;align-items:center;gap:5px;color:var(--ink-dim);white-space:nowrap;min-width:0}
+.hld-fxmanual .hld-in{width:74px;padding:3px 5px}
+.hld-table{min-width:1420px}
+.hld-open>td{white-space:normal;background:#0e141b;padding:10px 12px;border-bottom:1px solid var(--line2)}
+.hld-lgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-bottom:10px}
+.hld-lcell{display:flex;flex-direction:column;gap:3px;padding:8px;background:var(--panel);border:1px solid var(--line);border-radius:6px;font:11px/1.45 var(--mono)}
+.hld-lcell>span{font-size:10px}
+.hld-lbtns{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+
+/* ---------- the book, read from the other tabs ----------
+   One chip wherever it lands — Watchlist row, Scan row, Screen row, a company's book header — so a
+   name this desk carries money in is recognisable without opening the Holdings tab. Gold is the
+   position's own colour: it says "yours", not "buy" or "sell", which the pills next to it already do. */
+.hld-tag{
+  display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;
+  border:1px solid #6b5a2e;background:#191510;color:#e3c46a;
+  font:10px/1.5 var(--mono);white-space:nowrap;vertical-align:middle;
+  max-width:250px;overflow:hidden;text-overflow:ellipsis;
+}
+.hld-tag.up{border-color:#2c5a3a;background:#0f1a12;color:var(--up)}
+.hld-tag.down{border-color:#5a2c2c;background:#1a0f0f;color:var(--down)}
+.hld-tag.flat{color:var(--ink-mute)}
+.wl-row.is-held{border-left:2px solid #b8963f}
+.wl-hold:empty{display:none}
+.sc-row.is-held .sc-desk{color:#e3c46a}
+/* The holding cell is four short lines of money, right-aligned under a num header. */
+.sc-hold{font:10.5px/1.5 var(--mono);text-align:right;white-space:normal;min-width:120px}
+.sc-hold>div:first-child{color:var(--ink)}
+.sr-row.is-held .sr-sym .hld-tag{margin-top:3px}
+.bk-tab.is-held{border-color:#6b5a2e;color:#e3c46a}
+.bk-quote .hld-tag{max-width:340px;white-space:normal}
+
+@media (max-width:760px){
+  .view-tabs .vt-btn{font-size:10px;padding-left:3px;padding-right:3px}
+  .holdings-view .scan-scroll{flex-basis:340px}
+  .hld-entry{padding:8px;gap:7px}
+  .hld-form{gap:6px}
+  .hld-form .watch-fld{flex:1 1 104px;gap:5px}
+  .hld-form .watch-fld>span{white-space:nowrap}
+  .hld-form .watch-fld select,.hld-form .watch-fld input{flex:1 1 auto;min-width:0;width:100%}
+  .hld-form .hld-grow{flex-basis:100%}
+  .hld-form .ghost-btn{flex:1 1 auto}
+  .hld-paste{flex-basis:100%;min-width:0}
+  .hld-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .hld-card{padding:8px;font-size:10.5px}.hld-card>b{font-size:12px}
+  .hld-note{grid-column:1/-1}
+  .hld-fxrow{grid-template-columns:42px minmax(0,1fr);gap:5px 8px}
+  .hld-fxrow>span,.hld-fxrow>label,.hld-fxrow>span:last-child{grid-column:2}
+  .hld-fxrow>b{grid-row:1;align-self:start}
+  .hld-fxmanual{white-space:normal;flex-wrap:wrap}
+  .holdings-view .hld-table{min-width:0;table-layout:fixed}
+  .holdings-view .hld-table th,.holdings-view .hld-table td{display:none}
+  .holdings-view .hld-table th:nth-child(1),.holdings-view .hld-table td:nth-child(1),
+  .holdings-view .hld-table th:nth-child(4),.holdings-view .hld-table td:nth-child(4),
+  .holdings-view .hld-table th:nth-child(7),.holdings-view .hld-table td:nth-child(7),
+  .holdings-view .hld-table th:nth-child(9),.holdings-view .hld-table td:nth-child(9),
+  .holdings-view .hld-table th:nth-child(13),.holdings-view .hld-table td:nth-child(13){display:table-cell}
+  .holdings-view .hld-table th:nth-child(1){width:23%}
+  .holdings-view .hld-table th:nth-child(4){width:17%}
+  .holdings-view .hld-table th:nth-child(7){width:23%}
+  .holdings-view .hld-table th:nth-child(9){width:15%}
+  .holdings-view .hld-table th:nth-child(13){width:22%}
+  .hld-row .sc-sub{display:none}
+  .hld-lgrid{grid-template-columns:1fr}
+  .hld-open>td{display:table-cell!important}
+}
+
+/* ---------- Trends: one candlestick read per rolling 3…10 day window ----------
+   A chip is the whole answer for one window, so it has to be legible as a colour from across the
+   desk and as a code up close: filled for a clean direction, outlined when the route churned,
+   dashed when the window is a V. Width-only classes (EXP, COIL) and everything unreadable stay out
+   of the green/red family entirely — a flat tape must never borrow a trend's colour. */
+.trends-view{overflow:hidden}
+.trends-view .scan-scroll{flex:1 1 240px;min-height:120px}
+.tr-legend{display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap;padding-top:2px;border-top:1px solid var(--line)}
+.tr-legend .tr-lg{font:10px/1.4 var(--sans);color:var(--ink-dim);margin-right:5px}
+.tr-legend .muted{flex:1 1 200px;text-align:right}
+.tr-table{min-width:1180px}
+.tr-cell{padding:4px 3px!important;text-align:center;white-space:nowrap}
+.tr-chip{display:inline-block;min-width:34px;padding:1px 4px;border-radius:3px;border:1px solid transparent;
+  font:700 9.5px/1.5 var(--mono);letter-spacing:.03em;text-align:center;white-space:nowrap}
+/* The second line of a window cell: what the chip above it is worth doing. A word plus one level,
+   at a size that keeps eight columns inside the row's own height — the arithmetic is in the tooltip
+   and the detail ledger, not here. */
+.tr-call{display:block;margin:2px auto 0;max-width:100%;overflow:hidden;text-overflow:clip;
+  font:700 8.5px/1.4 var(--mono);letter-spacing:.02em;white-space:nowrap}
+.tr-call b{font-weight:700;letter-spacing:0}
+.tr-call i{font-style:normal;opacity:.7}
+/* The direction glyph is the shape of the move, sized to this line rather than the toolbar's 14 px —
+   a 14 px arrow in an 8.5 px cell would double the row height. */
+.tr-call .ic{width:10px;height:10px;display:inline-block;vertical-align:-1px;margin-right:2px}
+.tr-call-buy{color:var(--up)}
+.tr-call-sell{color:var(--down)}
+.tr-call-hold{color:var(--ink-mute)}
+.tr-call-none{color:var(--line2)}
+.tr-dcall{max-width:340px;white-space:normal!important;font-size:9.5px;line-height:1.5}
+.tr-dcall .tr-call{display:inline-block;margin:0}
+.tr-chip.tr-up{background:var(--up-soft);color:var(--up);border-color:rgba(38,179,118,.55)}
+.tr-chip.tr-up_churn{color:var(--up);border-color:rgba(38,179,118,.4)}
+.tr-chip.tr-rev_up{color:var(--up);border-style:dashed;border-color:rgba(38,179,118,.55);background:rgba(38,179,118,.07)}
+.tr-chip.tr-down{background:var(--down-soft);color:var(--down);border-color:rgba(227,79,92,.55)}
+.tr-chip.tr-down_churn{color:var(--down);border-color:rgba(227,79,92,.4)}
+.tr-chip.tr-rev_down{color:var(--down);border-style:dashed;border-color:rgba(227,79,92,.55);background:rgba(227,79,92,.07)}
+.tr-chip.tr-range{background:#1b2331;color:var(--ink-mute);border-color:var(--line2)}
+.tr-chip.tr-expanding{color:var(--info);border-color:rgba(75,163,216,.45)}
+.tr-chip.tr-coiled{color:var(--accent);border-color:rgba(242,181,60,.45)}
+.tr-chip.tr-flat,.tr-chip.tr-short,.tr-chip.tr-none{color:var(--ink-mute);border-color:var(--line);border-style:dotted}
+.tr-row .sr-sym{flex-direction:row;flex-wrap:wrap;align-items:baseline;gap:1px 6px}
+.tr-row .pill{white-space:normal;font-weight:600;letter-spacing:0;font-size:10px;line-height:1.45}
+/* The row ledger is the arithmetic behind a chip, so it is the one table allowed to be wide:
+   thirteen columns inside a horizontally scrolling wrapper, never wider than the page itself. */
+.tr-dwrap{overflow:auto;max-height:340px;border:1px solid var(--line);border-radius:6px}
+.tr-det-table{width:100%;min-width:880px;border-collapse:collapse;font:10.5px/1.5 var(--mono);color:var(--ink-dim)}
+.tr-det-table td{padding:3px 7px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
+.tr-det-table .num{text-align:right}
+.tr-det-table tr:not(.tr-dh):hover{background:var(--panel2)}
+.tr-dh td{position:sticky;top:0;background:#111821;color:var(--accent);font-size:9.5px;letter-spacing:.05em;
+  text-transform:uppercase;border-bottom:1px solid var(--line2)}
+.tr-dnote{margin-top:7px;font:10px/1.7 var(--mono);color:var(--ink-mute);border-left:2px solid var(--line2);padding-left:8px;overflow-wrap:anywhere}
+
+@media (max-width:760px){
+  /* The eight window chips are the feature, so a phone keeps every one of them and drops the money
+     columns instead — Last, the term-structure sentence and the longest clean read are all re-printed
+     in the ledger a row tap opens. The shared .scan-table narrow rules above hide columns this table
+     needs, so they are undone here by column number. */
+  .trends-view .scan-scroll{flex-basis:300px}
+  .tr-legend .muted{text-align:left;flex-basis:100%}
+  .tr-table{min-width:0;table-layout:fixed}
+  .tr-table th,.tr-table td{display:none}
+  .tr-table th:nth-child(1),.tr-table td:nth-child(1),
+  .tr-table th:nth-child(n+3):nth-child(-n+10),.tr-table td:nth-child(n+3):nth-child(-n+10){display:table-cell}
+  .tr-table th:nth-child(1){width:24%}
+  .tr-table th:nth-child(n+3):nth-child(-n+10){width:9.5%}
+  .tr-table th{font-size:9px;padding:5px 2px}
+  .tr-cell{padding:3px 1px!important}
+  /* The chip carries the pattern in words on every width, so on a phone it breaks instead of clipping:
+     "Reversal down" overflows a 35 px column on one line, and wrapping it at 7.5 px costs 6 px of row
+     height and hides nothing. Measured in a 390 px frame across all six printed labels. */
+  .tr-chip{min-width:0;width:100%;font-size:7.5px;letter-spacing:0;padding:1px 0;white-space:normal;line-height:1.2}
+  /* A 37px column cannot hold a currency, a word and a price, so the phone keeps the word and the
+     tap-opened ledger prints the levels in full. */
+  .tr-call{font-size:8px}
+  .tr-call b,.tr-call i{display:none}
+  .tr-dcall{max-width:220px}
+  .tr-row .hld-tag{display:none}
+  .tr-det-table{min-width:620px}
 }
 
 /* ---------- Books: fundamentals, statements and the screener ----------
    The statement tables are wide by nature (one column per fiscal year), so they scroll sideways
    inside their card while the row label stays pinned — a table that pushes the whole page
    horizontally makes every other card unreadable on a phone. */
-.books-view{display:flex;flex-direction:column;gap:10px;padding:12px;min-height:0;min-width:0}
-.books-bar{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 11px}
-.bk-ctl{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;width:100%}
+.books-view{display:flex;flex-direction:column;gap:8px;padding:9px 11px;min-height:0;min-width:0}
+.books-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.bk-ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;width:100%}
 .books-status,.bk-count{font:11px var(--mono);color:var(--ink-dim)}
 .bk-count{color:var(--accent);white-space:nowrap}
 .books-status{flex:1 1 260px;min-width:0;white-space:normal;line-height:1.5}
@@ -737,11 +1353,14 @@ legend{font-size:10px;text-transform:uppercase;letter-spacing:.1em;color:var(--a
   .books-bar{padding:8px}
   .bk-ctl{gap:7px}
   .bk-ctl .watch-fld,.bk-ctl .ghost-btn,.bk-ctl .tgl{flex:1 1 auto}
-  .bk-ctl .watch-fld{flex-direction:row;align-items:center;gap:5px}
+  .bk-ctl .watch-fld{gap:5px}
   .bk-ctl .watch-fld>span{white-space:nowrap}
   .bk-ctl .watch-fld select{flex:1 1 auto;min-width:0}
   .books-status{flex:1 1 100%;font-size:10.5px}
   .bk-quote{gap:9px;padding:8px 10px}
+  /* 340px is a desktop cap; on a phone the quote panel is narrower than that, so the chip that
+     repeats the position has to fit the panel instead of the caption. */
+  .bk-quote .hld-tag{max-width:100%}
   .bq-price>span:first-child{font-size:16px}
   .bq-meta{margin-left:0;flex:1 1 100%}
   .bk-metrics{grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:5px}

@@ -7,7 +7,10 @@
      mode      'candles' | 'line' | 'both' | 'bars' | 'hollow' | 'heikin' | 'area'
      volume    price pane + volume pane
      structure swing triangles · levels · trend · events · vwap · poc · fib
+     dojis     diamond at each doji bar, dashed rails at its buy-above / sell-below when still armed
      studies   SD.Ind.studies() output — kind 'overlay' draws in the price pane, 'pane' gets its own
+     draw      SD.Draw.layer() output — the user's own shapes, painted through this render's layout
+     sim       SD.Sim.layer() output — simulator fills and the bracket being held
      log       log price scale
      replay    {total, label} — paints the replay cursor instead of pretending the tape is live
      tz, interval, live, mouseY  as before  */
@@ -160,6 +163,14 @@ SD.Chart = (function () {
         const t = opts.log ? (Math.log(Math.max(p, 1e-9)) - lgLo) / (lgHi - lgLo) : (p - lo) / (hi - lo);
         return priceBot - t * (priceBot - priceTop);
       }
+      /* The two inverses are part of the contract, not a convenience: the drawing layer converts a
+         pixel under the cursor back into (bar, price), and a drawing that guessed the scale would
+         drift the moment the log toggle or a resize changed it. */
+      function pFor(y) {
+        const t = (priceBot - y) / (priceBot - priceTop);
+        return opts.log ? Math.exp(lgLo + t * (lgHi - lgLo)) : lo + t * (hi - lo);
+      }
+      const iFor = x => (x - padL) / slot - 0.5;
 
       // ---- grid + price axis ----
       ctx.font = '10px ' + mono();
@@ -420,6 +431,102 @@ SD.Chart = (function () {
         }
       }
 
+      // ---- doji markers ----
+      /* A hollow diamond at the bar's own centre, tinted by the trend that owned it. Deliberately
+         quieter than the swing triangles: a doji is an observation until a later bar accepts a side. */
+      if (opts.dojis && model.dojis) {
+        const shown = model.dojis.list.filter(d => d.i > n - Math.max(90, n * 0.7));
+        for (const d of shown) {
+          const x = xFor(d.i);
+          const y = yFor((d.h + d.l) / 2);
+          if (!inPrice(y)) continue;
+          const col = d.trendLabel === 'uptrend' ? COL.labelBull : d.trendLabel === 'downtrend' ? COL.labelBear : COL.warn;
+          ctx.save();
+          ctx.globalAlpha = d.closed ? 1 : 0.55;
+          ctx.strokeStyle = col; ctx.lineWidth = 1.1;
+          const r = Math.max(2.6, Math.min(cw * 0.42, 5));
+          ctx.beginPath();
+          ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y);
+          ctx.closePath();
+          if (d.hit && d.hit.confirmed) { ctx.fillStyle = col; ctx.fill(); } else { ctx.stroke(); }
+          ctx.restore();
+          if (d.i === (model.dojis.armed || {}).i) {
+            ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+            [d.buyAbove, d.sellBelow].forEach(lv => {
+              const ly = yFor(lv);
+              if (!inPrice(ly)) return;
+              ctx.beginPath(); ctx.moveTo(x, ly); ctx.lineTo(padL + plotW, ly); ctx.stroke();
+            });
+            ctx.setLineDash([]);
+          }
+        }
+      }
+
+      // ---- hammer markers ----
+      /* A triangle on the shadow side, pointing where the print wants the tape to go: below the low
+         for a lower-shadow bar (hammer, inverted-shape), above the high for an upper-shadow one
+         (shooting star, hanging man). Filled means a later bar closed beyond the level — the reversal
+         happened, dimmer when volume did not back it. An × is a failed print kept in place of hidden. */
+      if (opts.hammers && model.hammers) {
+        const shown = model.hammers.list.filter(d => d.i > n - Math.max(90, n * 0.7));
+        for (const d of shown) {
+          const x = xFor(d.i);
+          const up = d.family === 'lower';
+          const gap = Math.max(1.5, 0.14 * d.atr);
+          const y = yFor(up ? d.l - gap : d.h + gap);
+          if (!inPrice(y)) continue;
+          const col = d.impl === 'bull' ? COL.labelBull : d.impl === 'bear' ? COL.labelBear : COL.warn;
+          const r = Math.max(3, Math.min(cw * 0.5, 5.5));
+          ctx.save();
+          ctx.globalAlpha = d.closed ? 1 : 0.55;
+          ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 1.2;
+          if (d.outcome === 'failed') {
+            ctx.beginPath();
+            ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r);
+            ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r);
+            ctx.stroke();
+          } else {
+            ctx.beginPath();
+            if (up) { ctx.moveTo(x, y - r); ctx.lineTo(x + r, y + r); ctx.lineTo(x - r, y + r); }
+            else { ctx.moveTo(x, y + r); ctx.lineTo(x + r, y - r); ctx.lineTo(x - r, y - r); }
+            ctx.closePath();
+            if (d.outcome === 'reversed') { ctx.globalAlpha *= d.hit.confirmed ? 1 : 0.5; ctx.fill(); }
+            else ctx.stroke();
+          }
+          ctx.restore();
+          if (d.i === (model.hammers.armed || {}).i) {
+            ctx.save();
+            ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+            [d.buyAbove, d.sellBelow].forEach(lv => {
+              const ly = yFor(lv);
+              if (!inPrice(ly)) return;
+              ctx.beginPath(); ctx.moveTo(x, ly); ctx.lineTo(padL + plotW, ly); ctx.stroke();
+            });
+            ctx.restore();
+          }
+        }
+      }
+
+      // ---- user drawings ----
+      /* Handled by SD.Draw but painted here, on the same xFor/yFor as the candles: a drawing that
+         lived on its own overlay canvas would have to re-derive this scale and would drift against
+         the bars it is supposed to be touching. */
+      if (opts.draw && SD.Draw) {
+        // Drawings belong to the price pane: a trendline dragged below the tape must not paint across
+        // the study or volume panes, while the vertical time line still gets the full plot height.
+        SD.Draw.paint(ctx, Object.assign({}, opts.draw, {
+          geom: { xFor, yFor, pFor, iFor, n, padL, padR, plotW, priceTop, priceBot, plotBot: h - padB, slot, cw },
+          model: model, dec: model.dec, interval: opts.interval, tz: opts.tz, clipBot: priceBot
+        }));
+      }
+
+      // ---- simulator fills ----
+      /* Same contract as the drawings: SD.Sim keeps bar timestamps, this render owns the scale, so the
+         fills are resolved through the frame that just painted the bars they belong to. */
+      if (opts.sim && SD.Sim) {
+        SD.Sim.paint(ctx, { geom: { xFor, yFor, pFor, iFor, n, padL, padR, plotW, priceTop, priceBot, slot, cw }, sim: opts.sim, dec: model.dec });
+      }
+
       // ---- events ----
       if (opts.events) {
         for (const ev of model.events) {
@@ -565,7 +672,7 @@ SD.Chart = (function () {
           p.scale ? lv.toFixed(1) : fmtNum(lv), '#141b26', p.color, padR);
       }
 
-      return { xFor, yFor, slot, n, padL, plotW, priceTop, priceBot, panes: panes.length };
+      return { xFor, yFor, pFor, iFor, slot, n, padL, padR, padB, plotW, priceTop, priceBot, cw, w, h, panes: panes.length };
     }
 
     function clear(msg) {

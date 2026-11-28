@@ -153,7 +153,7 @@ SD.Books = (function () {
   let current = null;          // symKey of the open book
   let busy = false;
   let lastRows = [];           // last screener result, kept for CSV
-  let st = { scope: 'ALL', seg: 'pl', hideEmpty: true, sort: 'marketCap', dir: -1 };
+  let st = { scope: 'HLD', seg: 'pl', hideEmpty: true, sort: 'marketCap', dir: -1 };
 
   function init(bridge) {
     api = bridge;
@@ -161,6 +161,14 @@ SD.Books = (function () {
     ['scope', 'seg', 'sort'].forEach(k => { if (saved[k]) st[k] = saved[k]; });
     st.dir = saved.dir === 1 ? 1 : -1;
     st.hideEmpty = saved.hideEmpty !== false;
+    /* A saved scope of "all three lists" is what this desk used to ship, not a choice somebody made.
+       Once there is a book, the tab opens on it — one company per request is too expensive to spend
+       on names nobody owns. Recorded so a deliberate All is respected from then on. */
+    if (saved.scope === 'ALL' && U.store.get('books.hldScoped', null) !== true &&
+        SD.Holdings && SD.Holdings.book().length) {
+      st.scope = 'HLD';
+      U.store.set('books.hldScoped', true);
+    }
     bind();
     paintPresets();
     paintSaved();
@@ -172,9 +180,15 @@ SD.Books = (function () {
 
   /* ------------------------------------------------------------------ the universe */
   /* Names come from the watch book, because that is the set the user actually follows. A screen
-     over four thousand unloved tickers would need a data licence, not a free relay. */
+     over four thousand unloved tickers would need a data licence, not a free relay.
+     The Holdings book is narrower still and is the default: opening a statement costs one request per
+     company, so it is spent on the companies the user has money in. */
   function universe() {
     const out = [];
+    if (st.scope === 'HLD') {
+      if (SD.Holdings) SD.Holdings.book().forEach(q => { if (out.indexOf(q.sym) < 0) out.push(q.sym); });
+      return out;
+    }
     SD.Watch.lists().forEach(list => {
       if (st.scope !== 'ALL' && list.name !== listName(st.scope)) return;
       list.rows.forEach(r => { if (out.indexOf(r.key) < 0) out.push(r.key); });
@@ -182,7 +196,7 @@ SD.Books = (function () {
     return out;
   }
   function listName(id) {
-    return ({ US: 'United States', IN: 'India', SG: 'Singapore' })[id] || id;
+    return ({ US: 'United States', IN: 'India', SG: 'Singapore', HLD: 'your Holdings book' })[id] || id;
   }
 
   /* A cached tape prices the book without spending a request on it. */
@@ -234,7 +248,12 @@ SD.Books = (function () {
   async function loadList(force) {
     if (busy) { setStatus('Already loading — one book per company is still one request each.'); return; }
     const keys = universe();
-    if (!keys.length) { setStatus('No names on ' + (st.scope === 'ALL' ? 'any list' : listName(st.scope)) + '. Add tickers on the Watchlist tab first.'); return; }
+    if (!keys.length) {
+      setStatus(st.scope === 'HLD'
+        ? 'Your Holdings book is empty, so there is nothing to open a statement for — add positions on the Holdings tab, or pick another list above.'
+        : 'No names on ' + (st.scope === 'ALL' ? 'any list' : listName(st.scope)) + '. Add tickers on the Watchlist tab first.');
+      return;
+    }
     const todo = keys.filter(k => force || !books[F.symKey(k)]);
     if (!todo.length) { setStatus('All ' + keys.length + ' books are already open. Press Re-read to throw the cached statements away and fetch again.'); return; }
     busy = true;
@@ -300,6 +319,7 @@ SD.Books = (function () {
       btn.setAttribute('role', 'tab');
       btn.setAttribute('aria-selected', k === current ? 'true' : 'false');
       btn.textContent = (b && b.requested) || k;
+      if (b && heldBook(b)) btn.classList.add('is-held');
       btn.title = (SD.Tickers.nameOf((b && b.symbol) || k) || '') + ' — ' + k;
       host.appendChild(btn);
     });
@@ -350,7 +370,8 @@ SD.Books = (function () {
       U.escapeHtml(SD.Tickers.nameOf(book.symbol) || SD.Tickers.nameOf(book.requested) || book.requested || book.symbol) +
       '</strong>' +
       '<span class="muted">' + U.escapeHtml(book.symbol) + ' · priced in ' + U.escapeHtml(qcur) +
-      ' · files in ' + U.escapeHtml(book.currency) + '</span></div>' +
+      ' · files in ' + U.escapeHtml(book.currency) + '</span>' +
+      (SD.Holdings ? SD.Holdings.badge(book.pick || book.requested || book.symbol, book.currency) : '') + '</div>' +
       '<div class="bq-price">' + (book.price == null ? '<span class="muted">no tape</span>'
         : '<span>' + cur + U.fmtPrice(book.price) + '</span>' +
           '<span class="bq-chg ' + (chg >= 0 ? 'pos' : 'neg') + '">' + U.fmtPct(chg) + '</span>') + '</div>' +
@@ -590,14 +611,20 @@ SD.Books = (function () {
      the list is matched on the name the user wrote, never on the resolved symbol. */
   function bookList(scope) {
     const out = [];
-    const want = scope && scope !== 'ALL' ? listName(scope) : null;
+    const want = scope && scope !== 'ALL' && scope !== 'HLD' ? listName(scope) : null;
     order.forEach(k => {
       const b = books[k];
       if (!b) return;
-      if (want && !inList(want, b)) return;
+      if (scope === 'HLD') { if (!heldBook(b)) return; }
+      else if (want && !inList(want, b)) return;
       out.push(b);
     });
     return out;
+  }
+  /* The screener reads the books that are open, so it has to ask the same question the tabs do: is
+     this company one of my positions? */
+  function heldBook(b) {
+    return !!(SD.Holdings && SD.Holdings.position(b.pick || b.requested || b.symbol, b.currency));
   }
   function inList(name, book) {
     const list = SD.Watch.lists().filter(l => l.name === name)[0];
@@ -647,8 +674,10 @@ SD.Books = (function () {
       return (na > nb ? 1 : -1) * st.dir;
     });
     $('#bkResults tbody').innerHTML = sorted.map(r => '<tr data-hit="' + U.escapeHtml(r.symbol) + '">' +
-      vis.map(c => '<td class="' + (c.txt ? 'sym' : 'num') + '">' +
-        U.escapeHtml(fmtCell(r.f[c.k], c.k)) + '</td>').join('') + '</tr>').join('');
+      vis.map((c, i) => '<td class="' + (c.txt ? 'sym' : 'num') + '">' + U.escapeHtml(fmtCell(r.f[c.k], c.k)) +
+        /* The chip belongs on the name, not in a column of its own: a screen over the book is read
+           for which position the row refers to, and the size and P&L are already on the Holdings tab. */
+        (i === 0 ? (SD.Holdings ? SD.Holdings.badge(r.symbol, r.f && r.f.currency) : '') : '') + '</td>').join('') + '</tr>').join('');
   }
 
   function fmtCell(v, k) {

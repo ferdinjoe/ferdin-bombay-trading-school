@@ -1,0 +1,8 @@
+pandas>=2.2
+numpy>=1.26
+requests>=2.31
+matplotlib>=3.8
+scikit-learn>=1.4
+yfinance>=0.2.50
+tensorflow-cpu>=2.18
+notebook>=7.0

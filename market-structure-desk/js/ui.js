@@ -5,10 +5,14 @@ SD.boot = (function () {
 
   const U = SD.U;
   const $ = U.$, $$ = U.$$;
+  const BK = SD.Analysis.BOOK;   // so the rail quotes the same fixed constants the engine used
 
   const DEFAULTS = {
     pivotWidth: 3, closeWeight: 0.75, lookback: 4, atrPeriod: 14,
     rvolThreshold: 1.3, sustainBars: 2, breakMargin: 0.15, requireVolume: true,
+    dojiBody: 0.12, dojiRange: 0.35,
+    hammerBody: 0.34, hammerShadow: 2, hammerRange: 0.7,
+    runInPct: 10, runInBars: 12, stopPct: 3,
     poll: 20, tick: 5,
     base: 'https://query1.finance.yahoo.com/v8/finance/chart/',
     proxy: '', chain: true, prePost: true,
@@ -56,28 +60,36 @@ SD.boot = (function () {
     knownSignals: {},
     mouseY: undefined,
     hoverI: -1,
+    lastHover: -1,
     view: 'desk',
+    deskPanel: 'read',
     resumeLive: false,
     studies: [],
     studySel: [],
     replay: null,
     alerts: [],
-    chartOpts: { mode: 'candles', volume: true, structure: true, levels: true, trend: true, log: false, vwap: true, poc: true, events: true, fib: false }
+    chartOpts: { mode: 'candles', volume: true, structure: true, dojis: true, hammers: true, levels: true, trend: true, log: false, vwap: true, poc: true, events: true, fib: false }
   };
 
   /* ------------------------------------------------------------------ boot */
   function boot() {
     SD.Chart.init($('#chart'));
+    const glyphs = SD.Icons.hydrate(document);
+    if (glyphs.missing) console.warn('Structure Desk: ' + glyphs.missing + ' tool slot(s) had no glyph — check the name in data-ic.');
     loadCfg();
     loadChartView();
     loadAlerts();
     hydrateCfgForm();
     buildMarketStrip();
     bindControls();
+    restoreWindow();
     hydrateChartView();
     bindChart();
+    SD.Draw.init({ redraw: () => draw() });
+    SD.Sim.init({ redraw: () => { draw(); syncSimBar(); } });
     bindSettings();
     bindViews();
+    bindDeskPanels();
     bindAlerts();
     renderStudyBar();
     paintAlerts();
@@ -90,7 +102,12 @@ SD.boot = (function () {
     const watchBridge = { cfg: () => S.cfg, chartOpts: () => S.chartOpts, studySel: () => S.studySel, fetchCfg: cfgForFetch, openSymbol };
     SD.Tickers.init();
     SD.Watch.init(watchBridge);
+    // The book loads before the tabs that scope themselves to it, so they can see who is in it.
+    SD.Holdings.init(watchBridge);
+    // Trends reads the book the line above just loaded, so it comes after it.
+    SD.Trend.init(watchBridge);
     SD.Scan.init(watchBridge);
+    SD.Screen.init(watchBridge);
     SD.Books.init(watchBridge);
     setView(U.store.get('view', 'desk'), { quiet: true });
     U.toast('Structure Desk ready. Pick a timeline, or leave it on Live.', '', 5200);
@@ -101,7 +118,78 @@ SD.boot = (function () {
     $$('#viewTabs .vt-btn').forEach(b => U.on(b, 'click', () => setView(b.dataset.view)));
   }
 
-  const VIEWS = ['desk', 'watch', 'scan', 'books'];
+  /* ------------------------------------------------------------------ desk panels
+     The Desk used to show the chart, six ledgers and eight side cards at the same time. The panels
+     below the tape are now one group at a time; the chart never hides, because every panel is a
+     different reading of it. Counts ride along so a panel with nothing in it does not look broken —
+     and does not look full of something either. */
+  const DPANELS = ['read', 'patterns', 'trade', 'watch', 'tools'];
+
+  function setDeskPanel(name, o) {
+    o = o || {};
+    const next = DPANELS.indexOf(name) >= 0 ? name : 'read';
+    if (!o.quiet && next === S.deskPanel) return;
+    S.deskPanel = next;
+    $$('#deskTabs .dt-btn').forEach(b => {
+      const on = b.dataset.dp === S.deskPanel;
+      b.classList.toggle('is-on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    $$('#deskPanels .dp').forEach(p => {
+      p.hidden = p.dataset.dp !== S.deskPanel;
+      p.classList.toggle('is-on', p.dataset.dp === S.deskPanel);
+    });
+    U.store.set('deskPanel', S.deskPanel);
+  }
+
+  /* A counter is written by several modules — the rail paints the signals, doji and hammer tallies,
+     the drawing layer owns #drawCount and the simulator owns #simCount. Rather than teach each of
+     them about this strip, one observer watches the panels themselves and re-reads whatever numbers
+     are on the page. The chips it writes live outside the observed subtree, so it cannot loop. */
+  function bindDeskPanels() {
+    if (!document.getElementById('deskTabs')) return;
+    setDeskPanel(U.store.get('deskPanel', 'read'), { quiet: true });
+    $$('#deskTabs .dt-btn').forEach(b => U.on(b, 'click', () => setDeskPanel(b.dataset.dp)));
+    paintPanelCounts();
+    if (typeof MutationObserver !== 'function') return;
+    let frame = 0;
+    const target = document.getElementById('deskPanels');
+    new MutationObserver(() => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; paintPanelCounts(); });
+    }).observe(target, { childList: true, subtree: true, characterData: true });
+  }
+
+  function leadNum(sel) {
+    const el = $(sel);
+    if (!el) return 0;
+    const m = String(el.textContent).match(/\d+/);
+    return m ? +m[0] : 0;
+  }
+
+  function paintPanelCounts() {
+    const n = {
+      read: leadNum('#signalCount'),
+      patterns: leadNum('#dojiCount') + leadNum('#hammerCount'),
+      trade: leadNum('#simCount'),
+      watch: leadNum('#alertCount') + leadNum('#watchCount'),
+      tools: leadNum('#drawCount')
+    };
+    Object.keys(n).forEach(k => {
+      const el = $('#dp' + k.charAt(0).toUpperCase() + k.slice(1));
+      if (!el) return;
+      el.textContent = n[k] ? String(n[k]) : '';
+      el.title = n[k] + ' item(s) in this panel';
+    });
+  }
+
+  /* A glyph button keeps its words in the DOM; swapping an icon means rewriting the slot, not the
+     button's text — textContent would delete the <svg> along with the label. Both writers live in
+     util.js so the drawing layer and this one cannot drift into two different rules. */
+  const setIcTxt = U.setBtnLabel;
+  const swapIc = U.swapIc;
+
+  const VIEWS = ['desk', 'watch', 'scan', 'screen', 'holdings', 'trends', 'books'];
 
   function setView(name, o) {
     o = o || {};
@@ -118,6 +206,9 @@ SD.boot = (function () {
     $('#deskView').hidden = S.view !== 'desk';
     $('#watchView').hidden = S.view !== 'watch';
     $('#scanView').hidden = S.view !== 'scan';
+    $('#screenView').hidden = S.view !== 'screen';
+    $('#holdingsView').hidden = S.view !== 'holdings';
+    $('#trendView').hidden = S.view !== 'trends';
     $('#booksView').hidden = S.view !== 'books';
     U.store.set('view', S.view);
 
@@ -125,6 +216,13 @@ SD.boot = (function () {
     if (S.view !== 'desk' && S.liveTimer) { clearLive(); S.resumeLive = true; }
     if (S.view === 'watch') SD.Watch.activate(); else SD.Watch.deactivate();
     if (S.view === 'scan') SD.Scan.activate();
+    /* Screen reads whole baskets off the relays, so it gets the same quiet treatment as Books: the
+       price loops sleep while it is open, and closing the tab stops the queue mid-flight. */
+    if (S.view === 'screen') SD.Screen.activate(); else SD.Screen.deactivate();
+    if (S.view === 'holdings') SD.Holdings.activate(); else SD.Holdings.deactivate();
+    /* Trends asks the relays for one daily tape per holding, the same load the Screen tab carries, so
+       it gets the quiet treatment too: the price loops stay asleep and closing the tab stops the queue. */
+    if (S.view === 'trends') SD.Trend.activate(); else SD.Trend.deactivate();
     // Books speaks to the relays once per company, so the price loops stay asleep while it is open.
     if (S.view === 'books') SD.Books.activate(); else SD.Books.deactivate();
     if (S.view === 'desk') {
@@ -179,6 +277,42 @@ SD.boot = (function () {
   }
 
   /* ------------------------------------------------------------------ controls */
+  /* A chosen session window outlives a reload: someone reading one afternoon of hourly candles has
+     no reason to be dropped back onto the live tape. A future date is refused by the box itself,
+     because Yahoo returns an empty tape for a day that has not happened and the desk would have to
+     guess whether that means "tomorrow" or "holiday". */
+  function restoreWindow() {
+    const today = U.isoDate(Date.now());
+    $('#customFrom').max = today;
+    $('#customTo').max = today;
+    syncReach();
+    U.on($('#customInterval'), 'change', syncReach);
+    const w = U.store.get('window', null);
+    if (!w || w.kind !== 'custom' || !Number.isFinite(w.period1) || !Number.isFinite(w.period2)) return;
+    S.timeline = w;
+    $('#customFrom').value = U.isoDate(Number.isFinite(w.windowFrom) ? w.windowFrom : w.period1);
+    $('#customTo').value = w.days === 1 ? '' : U.isoDate(w.period2);
+    $('#customInterval').value = w.interval || '60m';
+    $('#customLead').value = String(w.leadDays || 0);
+    $('#customGo').classList.add('is-on');
+    syncReach();
+  }
+
+  /* The date boxes carry the feed's own floor for the interval chosen, so a 2024 hourly window is
+     refused where it is typed rather than after seven relays have been walked. An interval the feed
+     stores without limit gets no floor at all — inventing one would block a real date. */
+  function syncReach() {
+    const iv = $('#customInterval').value;
+    const earliest = SD.Data.historyEarliestMs(iv);
+    const floor = earliest === null ? '' : U.isoDate(earliest);
+    $('#customFrom').min = floor;
+    $('#customTo').min = floor;
+    const words = SD.Data.intervalWords(iv);
+    $('#winReach').textContent = earliest === null
+      ? words + ' candles: no date limit on this feed'
+      : words + ' candles reach back to ' + floor;
+  }
+
   function bindControls() {
     $('#symbolForm').addEventListener('submit', e => {
       e.preventDefault();
@@ -202,6 +336,9 @@ SD.boot = (function () {
     $$('#timelineBar .chip[data-tl]').forEach(btn => {
       btn.addEventListener('click', () => {
         $$('#timelineBar .chip[data-tl]').forEach(b => b.classList.remove('is-on'));
+        $$('#tlPresets .chip').forEach(b => b.classList.remove('is-on'));
+        $('#customGo').classList.remove('is-on');
+        U.store.set('window', null);
         btn.classList.add('is-on');
         S.timeline = { kind: btn.dataset.tl, interval: btn.dataset.interval, range: btn.dataset.range, label: btn.textContent.trim() };
         clearLive();
@@ -212,43 +349,95 @@ SD.boot = (function () {
 
     $('#liveGo').addEventListener('click', () => {
       $$('#timelineBar .chip[data-tl]').forEach(b => b.classList.remove('is-on'));
+      $$('#tlPresets .chip').forEach(b => b.classList.remove('is-on'));
+      $('#customGo').classList.remove('is-on');
       $('#customFrom').value = ''; $('#customTo').value = '';
+      U.store.set('window', null);
       S.timeline = { kind: 'live', label: 'Live (auto)' };
       resetBaseline();
       loadCurrent();
     });
 
-    $('#customGo').addEventListener('click', () => {
-      const f = $('#customFrom').value, t = $('#customTo').value;
-      if (!f || !t) { U.toast('Pick both ends of the window.', 'warn'); return; }
-      const from = Date.parse(f + 'T00:00:00'), to = Date.parse(t + 'T23:59:59');
-      if (!(to > from)) { U.toast('End date must follow the start date.', 'err'); return; }
+    $('#customGo').addEventListener('click', () => applyWindow());
+
+    /* The presets only fill the two date boxes — the read itself always comes from what the fields
+       say, so the window on the chart is the window on screen and not a hidden second definition. */
+    $$('#tlPresets .chip[data-preset]').forEach(btn => {
+      U.on(btn, 'click', () => {
+        const w = SD.Data.sessionWindow(btn.dataset.preset);
+        if (w.error) { U.toast(w.error, 'err'); return; }
+        $('#customFrom').value = U.isoDate(w.from);
+        $('#customTo').value = w.single ? '' : U.isoDate(w.to);
+        $('#customInterval').value = '60m';
+        $$('#tlPresets .chip').forEach(b => b.classList.toggle('is-on', b === btn));
+        if (w.moved) {
+          U.toast(U.isoDate(w.wantDate) + ' was a ' + w.wantDay + ' — showing ' +
+            U.isoDate(w.from) + ' (' + w.landedDay + '), the last day the venue traded.', '', 6500);
+        }
+        applyWindow(w);
+      });
+    });
+
+    function applyWindow(hint) {
+      const w = SD.Data.windowFromDates($('#customFrom').value, $('#customTo').value);
+      if (w.error) { U.toast(w.error, 'warn'); return; }
+      const lead = Math.max(0, parseInt($('#customLead').value, 10) || 0);
+      const interval = $('#customInterval').value;
+      syncReach();          // a preset can move the interval without firing the select's change event
+      /* Refuse only a window that lies entirely outside the interval's reach. A run that merely starts
+         before it is worth loading — data.js clips the unreachable head and the desk says so. */
+      const earliest = SD.Data.historyEarliestMs(interval);
+      if (earliest !== null && w.to < earliest) {
+        U.toast(SD.Data.historyRefusal(interval, w.from, w.to), 'warn', 10000);
+        setStatus('Feed error: ' + SD.Data.historyRefusal(interval, w.from, w.to));
+        return;
+      }
+      const from = lead ? SD.Data.dayStart(w.from - lead * 86400000) : w.from;
       $$('#timelineBar .chip[data-tl]').forEach(b => b.classList.remove('is-on'));
-      S.timeline = {
-        kind: 'custom', interval: $('#customInterval').value,
-        period1: from, period2: to,
-        label: U.isoDate(from) + ' → ' + U.isoDate(to) + ' · ' + $('#customInterval').value
-      };
+      $('#customGo').classList.add('is-on');
+      let label = U.isoDate(w.from) + (w.single ? '' : ' → ' + U.isoDate(w.to)) + ' · ' + interval;
+      if (lead) label += ' +' + lead + 'd context';
+      if (hint && hint.moved) label += ' · ' + hint.wantDay + ' closed';
+      S.timeline = { kind: 'custom', interval, period1: from, period2: w.to, label,
+        days: w.days, windowFrom: w.from, leadDays: lead };
+      U.store.set('window', S.timeline);
       clearLive();
       resetBaseline();
       loadCurrent();
-    });
+    }
 
     U.on($('#chartType'), 'change', e => {
       S.chartOpts.mode = e.target.value;
+      syncTypeGlyph();
       saveChartView();
       draw();
     });
 
-    const toggles = { tglVolume: 'volume', tglStructure: 'structure', tglLevels: 'levels', tglTrend: 'trend', tglLog: 'log', tglFib: 'fib' };
+    const toggles = { tglVolume: 'volume', tglStructure: 'structure', tglDoji: 'dojis', tglHammer: 'hammers', tglLevels: 'levels', tglTrend: 'trend', tglLog: 'log', tglFib: 'fib' };
     Object.keys(toggles).forEach(id => {
       U.on($('#' + id), 'change', e => { S.chartOpts[toggles[id]] = e.target.checked; saveChartView(); draw(); });
     });
     U.on($('#pngExport'), 'click', exportPng);
     U.on($('#replayToggle'), 'click', replayStart);
+    // The Replay panel starts the same session the tape's own button does — two ways in, one state.
+    U.on($('#dpReplayGo'), 'click', () => { setDeskPanel('trade'); if (!S.replay) replayStart(); });
+    U.on($('#dpReplayExit'), 'click', replayStop);
+    U.on($('#replayBack'), 'click', () => replaySeek(RP_MIN));
     U.on($('#replayPrev'), 'click', () => replayStep(-1));
+    U.on($('#replayPlay'), 'click', replayTogglePlay);
     U.on($('#replayNext'), 'click', () => replayStep(1));
+    U.on($('#replayEnd'), 'click', () => { if (S.replay) replaySeek(S.replay.total); });
     U.on($('#replayExit'), 'click', replayStop);
+    U.on($('#replaySpeed'), 'change', e => replaySpeed(e.target.value));
+    /* The thumb is the tape: it moves on every pixel of the drag, but the engine only re-reads once
+       per frame — scrubbing 300 bars should not run 300 analyses. */
+    let rpFrame = 0;
+    U.on($('#replaySeek'), 'input', e => {
+      const v = +e.target.value;
+      if (rpFrame) return;
+      rpFrame = requestAnimationFrame(() => { rpFrame = 0; replaySeek(v); });
+    });
+    U.on($('#replaySeek'), 'change', e => replaySeek(+e.target.value));   // the release position always lands
     U.on($('#tglCloseWeight'), 'change', e => {
       S.cfg.closeWeight = e.target.checked ? U.store.get('closeWeightSlider', 0.75) : 0.5;
       saveCfg(); refresh();
@@ -258,6 +447,14 @@ SD.boot = (function () {
     U.on($('#settingsClose'), 'click', closeDrawer);
     U.on($('#settingsDrawer'), 'click', e => { if (e.target.id === 'settingsDrawer') closeDrawer(); });
     document.addEventListener('keydown', e => {
+      // Undo, redo, Delete and Esc belong to the drawing layer first — but never steal a caret.
+      if (SD.Draw.keys(e)) { e.stopPropagation(); return; }
+      if (S.replay && !inField(e.target)) {
+        if (e.key === 'ArrowRight') { e.preventDefault(); replayStep(1); return; }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); replayStep(-1); return; }
+        // A focused button takes Space as its own click, so only the bare page drives play here.
+        if (e.key === ' ' && !isButton(e.target)) { e.preventDefault(); replayTogglePlay(); return; }
+      }
       if (e.key === 'Escape') { $('#settingsDrawer').hidden = true; $('#symbolHint').hidden = true; }
       if (e.key === '/' && document.activeElement !== $('#symbolInput')) { e.preventDefault(); $('#symbolInput').focus(); $('#symbolInput').select(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') { /* let reload happen */ }
@@ -290,7 +487,7 @@ SD.boot = (function () {
   function closeDrawer() { $('#settingsDrawer').hidden = true; collectCfg(); saveCfg(); refresh(); }
 
   /* ------------------------------------------------------------------ chart view & studies */
-  const VIEW_KEYS = ['mode', 'volume', 'structure', 'levels', 'trend', 'log', 'fib'];
+  const VIEW_KEYS = ['mode', 'volume', 'structure', 'dojis', 'hammers', 'levels', 'trend', 'log', 'fib'];
 
   function loadChartView() {
     const v = U.store.get('chartView', null) || {};
@@ -302,9 +499,17 @@ SD.boot = (function () {
   }
   function saveChartView() { U.store.set('chartView', Object.assign({}, S.chartOpts, { studies: S.studySel })); }
 
+  /* The Type lead is the tape's own shape, so it draws the mode that is selected — a candle icon next
+     to "Heikin Ashi" would be the one lie the toolbar could tell. */
+  const TYPE_IC = { candles: 'candles', hollow: 'hollow', bars: 'ohlc', heikin: 'heikin', area: 'area', line: 'linechart', both: 'both' };
+  function syncTypeGlyph() {
+    swapIc($('#chartTypeIc'), TYPE_IC[S.chartOpts.mode] || 'candles');
+  }
+
   function hydrateChartView() {
     $('#chartType').value = S.chartOpts.mode;
-    const map = { tglVolume: 'volume', tglStructure: 'structure', tglLevels: 'levels', tglTrend: 'trend', tglLog: 'log', tglFib: 'fib' };
+    syncTypeGlyph();
+    const map = { tglVolume: 'volume', tglStructure: 'structure', tglDoji: 'dojis', tglHammer: 'hammers', tglLevels: 'levels', tglTrend: 'trend', tglLog: 'log', tglFib: 'fib' };
     Object.keys(map).forEach(id => { $('#' + id).checked = !!S.chartOpts[map[id]]; });
   }
 
@@ -364,48 +569,134 @@ SD.boot = (function () {
      Replay truncates the tape and re-runs the engine on the truncated series, so the verdict, the
      swing labels and the tooltip are all computed from what was knowable at that bar — not a
      marker sliding over a finished chart. Polling stops for the duration. */
+  const RP_MIN = 30;                  // bars the engine needs before it has a swing worth reading
+  const RP_MS = 400;                  // one bar every 400 ms at 1× — fast to watch, slow enough to read
+  /* Measured on this tape: engine 35 ms, canvas 32 ms, the rail tables 92 ms. At 4× the cadence is
+     100 ms per bar, so a rebuild of the panels every bar would make 4× a label on a slower thing.
+     Fast playback repaints the tape and the quote every bar and rebuilds the rail when it stops. */
+  const RP_PANEL_OFF = 4;
+  let rpPanelsStale = false;
+
+  function inField(el) {
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable === true);
+  }
+  function isButton(el) { return !!el && el.tagName === 'BUTTON'; }
+
   function replayStart() {
-    if (S.replay) return;
+    if (S.replay) { replayStop(); return; }          // the toolbar chip is a toggle
     if (!S.series || !S.model) { U.toast('Load a tape first.', 'warn'); return; }
     if (S.demo) { U.toast('Replay needs a real tape — the demo series is synthetic.', 'warn', 6000); return; }
     const n = S.series.bars.length;
     if (n < 45) { U.toast('Replay needs at least 45 bars; this window has ' + n + '.', 'warn', 6000); return; }
     clearLive();
     S.isLive = false;
-    S.replay = { k: Math.max(30, n - 20), total: n, full: S.series };
+    /* Pressing Replay on the tape is also an instruction to show the trade surface: the bar cursor,
+       the simulator readout and the book belong together, and hiding them one panel away made the
+       feature look like it did nothing. */
+    setDeskPanel('trade');
+    /* Starting where the crosshair last stood is the whole point of the lecture flow: point at the
+       break you want to watch develop, then press Replay. */
+    const from = S.lastHover >= RP_MIN ? S.lastHover + 1 : Math.max(RP_MIN, n - 20);
+    S.replay = {
+      k: U.clamp(from, RP_MIN, n), total: n, full: S.series,
+      playing: false, speed: U.clamp(+U.store.get('replaySpeed', 1) || 1, 0.25, 4), timer: null
+    };
     replayApply();
-    syncReplayUi();
-    U.toast('Replay started at bar ' + S.replay.k + ' of ' + n + ' — step with ◀ ▶.', '', 6000);
+    U.toast('Replay started at bar ' + S.replay.k + ' of ' + n + ' · ◀ ▶ step, Space plays, B and S deal at the cursor.', '', 7000);
   }
 
-  function replayApply() {
+  function replayTimeText() {
+    const r = S.replay, b = r && S.series.bars[r.k - 1];
+    return b ? U.fmtBarTime(b.t, S.series.granularity, S.series.timezone) : '—';
+  }
+
+  function replayApply(panels) {
     const r = S.replay;
     if (!r) return;
     S.series = Object.assign({}, r.full, { bars: r.full.bars.slice(0, r.k) });
     S.model = SD.Analysis.run(S.series, S.cfg);
-    renderQuote(); draw(); renderPanels();
-    setStatus('Replay · bar ' + r.k + ' of ' + r.total + ' · ' +
-      U.fmtBarTime(S.series.bars[r.k - 1].t, S.series.granularity, S.series.timezone) + ' · polling paused');
+    /* The tape advances, so the simulator advances with it: the bracket armed on the open position is
+       tested against this bar before the frame is painted, and a fill says what closed it and at what
+       price. A level is never tested on the bar the trade was entered on. */
+    SD.Sim.attach(simView());
+    const fills = SD.Sim.onBar();
+    renderQuote(); draw();
+    fills.forEach(f => U.toast((f.reason === 'stop' ? 'Stop loss filled' : 'Target filled') + ' at ' +
+      U.fmtPrice(f.exitAvg, S.model.dec) + ' · net ' + SD.Sim.money(f.net) + (f.r === null ? '' : ' · ' + SD.Sim.money(f.r, 2) + 'R'),
+      f.net >= 0 ? 'ok' : 'err', 6000));
+    if (panels === false) rpPanelsStale = true;
+    else { renderPanels(); rpPanelsStale = false; }
+    syncReplayUi();
+    setStatus('Replay · bar ' + r.k + ' of ' + r.total + ' · ' + replayTimeText() + ' · polling paused');
   }
 
-  function replayStep(d) {
+  function replaySeek(k, cheap) {
     const r = S.replay;
     if (!r) return;
-    const k = U.clamp(r.k + d, 30, r.total);
-    if (k === r.k) return;
-    r.k = k;
-    replayApply(); syncReplayUi();
+    const to = U.clamp(Math.round(k), RP_MIN, r.total);
+    if (to !== r.k) { r.k = to; replayApply(!(cheap && r.speed >= RP_PANEL_OFF)); }
+    // The tape has nothing left to reveal; playing on would just spin.
+    if (r.playing && r.k >= r.total) replayPause();
+  }
+
+  function replayStep(d, cheap) { if (S.replay) replaySeek(S.replay.k + d, cheap); }
+
+  /* A self-rescheduling timeout, not setInterval: at 8× a step that overruns the gap would otherwise
+     pile frames up and the tape would jump past bars the trader never saw. */
+  function replayArm() {
+    const r = S.replay;
+    if (!r || !r.playing || r.timer) return;
+    r.timer = setTimeout(() => {
+      r.timer = null;
+      if (!S.replay || !S.replay.playing) return;
+      replayStep(1, true);
+      replayArm();
+    }, Math.max(60, Math.round(RP_MS / r.speed)));
+  }
+
+  function replayPlay() {
+    const r = S.replay;
+    if (!r || r.playing) return;
+    if (r.k >= r.total) r.k = RP_MIN;                // playing from the end replays the run
+    r.playing = true;
+    syncReplayUi();
+    replayArm();
+  }
+
+  function replayPause() {
+    const r = S.replay;
+    if (!r) return;
+    r.playing = false;
+    if (r.timer) { clearTimeout(r.timer); r.timer = null; }
+    /* Whatever the rail missed while the tape was running fast is rebuilt the moment it stops. */
+    if (rpPanelsStale) { renderPanels(); rpPanelsStale = false; }
+    syncReplayUi();
+  }
+
+  function replayTogglePlay() {
+    if (!S.replay) { replayStart(); return; }
+    if (S.replay.playing) replayPause(); else replayPlay();
+  }
+
+  function replaySpeed(v) {
+    const r = S.replay;
+    if (!r) return;
+    r.speed = U.clamp(+v || 1, 0.25, 4);
+    U.store.set('replaySpeed', r.speed);
+    if (r.playing) { if (r.timer) { clearTimeout(r.timer); r.timer = null; } replayArm(); }
+    syncReplayUi();
   }
 
   function replayStop() {
     const r = S.replay;
     if (!r) return;
+    replayPause();
     S.replay = null;
     S.series = r.full;
     S.model = SD.Analysis.run(S.series, S.cfg);
     S.isLive = !!S.pollSpec;
     renderQuote(); draw(); renderPanels();
-    setStatus(tapeStatus(S.isLive ? 'Live · ' : (S.manual ? 'Manual feed. ' : 'Loaded ')));
+    setStatus(tapeStatus(S.isLive ? tapeLead() : (S.manual ? 'Manual feed. ' : 'Loaded ')));
     if (S.pollSpec && S.view === 'desk') startPolling(S.pollSpec);
     syncReplayUi();
     U.toast('Back to the full tape' + (S.pollSpec ? ' — polling resumed.' : '.'), 'ok');
@@ -414,17 +705,43 @@ SD.boot = (function () {
   // A new symbol or timeline replaces the tape, so replay has nothing left to rewind.
   function dropReplay() {
     if (!S.replay) return;
+    if (S.replay.timer) clearTimeout(S.replay.timer);
     S.replay = null;
     syncReplayUi();
   }
 
   function syncReplayUi() {
     const r = S.replay;
-    const nav = $('#replayNav');
-    if (nav) nav.hidden = !r;
+    const row = $('#replayBar');
+    if (row) row.hidden = !r;
+    syncSimBar();
     const btn = $('#replayToggle');
-    if (btn) { btn.classList.toggle('is-on', !!r); btn.textContent = r ? 'Replay on' : 'Replay'; }
-    if (r) $('#replayPos').textContent = 'bar ' + r.k + ' / ' + r.total;
+    if (btn) { btn.classList.toggle('is-on', !!r); setIcTxt(btn, r ? 'Replay on' : 'Replay'); }
+    const chip = $('#dpReplayState');
+    if (chip) chip.textContent = r ? (r.playing ? 'playing · bar ' + r.k + ' of ' + r.total : 'paused · bar ' + r.k + ' of ' + r.total) : 'off';
+    const go = $('#dpReplayGo'), out = $('#dpReplayExit');
+    if (go) go.disabled = !!r;
+    if (out) out.disabled = !r;
+    if (!r) return;
+    const seek = $('#replaySeek');
+    if (seek) { seek.min = String(RP_MIN); seek.max = String(r.total); seek.value = String(r.k); }
+    const play = $('#replayPlay');
+    if (play) { setIcTxt(play, r.playing ? 'Pause' : 'Play'); swapIc(play, r.playing ? 'pause' : 'play'); play.classList.toggle('is-on', r.playing); }
+    const sp = $('#replaySpeed');
+    if (sp && sp.value !== String(r.speed)) sp.value = String(r.speed);
+    const atEnd = r.k >= r.total, atStart = r.k <= RP_MIN;
+    [['#replayPrev', atStart], ['#replayBack', atStart], ['#replayNext', atEnd], ['#replayEnd', atEnd]]
+      .forEach(p => { const e = $(p[0]); if (e) e.disabled = p[1]; });
+    if ($('#replayPos')) $('#replayPos').textContent = 'bar ' + r.k + ' / ' + r.total;
+    if ($('#replayTime')) $('#replayTime').textContent = replayTimeText();
+  }
+
+  /* The simulator row is replay's companion, but a book that has trades in it must stay readable after
+     the run ends — otherwise exiting replay hides the evidence the lecture just produced. */
+  function syncSimBar() {
+    const bar = $('#simBar');
+    if (!bar) return;
+    bar.hidden = !(S.replay || (SD.Sim && SD.Sim.count() > 0));
   }
 
   /* ------------------------------------------------------------------ alerts
@@ -573,6 +890,14 @@ SD.boot = (function () {
     $('#setRvol').value = S.cfg.rvolThreshold;
     $('#setSustain').value = S.cfg.sustainBars;
     $('#setMargin').value = S.cfg.breakMargin;
+    $('#setDojiBody').value = Math.round(S.cfg.dojiBody * 100);
+    $('#setDojiRange').value = S.cfg.dojiRange;
+    $('#setHammerBody').value = Math.round(S.cfg.hammerBody * 100);
+    $('#setHammerShadow').value = S.cfg.hammerShadow;
+    $('#setHammerRange').value = S.cfg.hammerRange;
+    $('#setRunIn').value = S.cfg.runInPct;
+    $('#setRunInBars').value = S.cfg.runInBars;
+    $('#setStopPct').value = S.cfg.stopPct;
     $('#setRequireVol').checked = S.cfg.requireVolume;
     $('#setPoll').value = S.cfg.poll;
     $('#setTick').value = S.cfg.tick;
@@ -587,7 +912,7 @@ SD.boot = (function () {
   }
 
   function bindSettings() {
-    const live = ['setPivotWidth', 'setCloseWeight', 'setLookback', 'setAtrPeriod', 'setRvol', 'setSustain', 'setMargin', 'setPoll', 'setTick'];
+    const live = ['setPivotWidth', 'setCloseWeight', 'setLookback', 'setAtrPeriod', 'setRvol', 'setSustain', 'setMargin', 'setDojiBody', 'setDojiRange', 'setHammerBody', 'setHammerShadow', 'setHammerRange', 'setRunIn', 'setRunInBars', 'setStopPct', 'setPoll', 'setTick'];
     live.forEach(id => {
       U.on($('#' + id), 'input', syncOutputs);
       U.on($('#' + id), 'change', () => {
@@ -624,6 +949,14 @@ SD.boot = (function () {
     S.cfg.rvolThreshold = +$('#setRvol').value;
     S.cfg.sustainBars = +$('#setSustain').value;
     S.cfg.breakMargin = +$('#setMargin').value;
+    S.cfg.dojiBody = U.clamp(+$('#setDojiBody').value / 100, 0.01, 0.4);
+    S.cfg.dojiRange = U.clamp(+$('#setDojiRange').value, 0, 2);
+    S.cfg.hammerBody = U.clamp(+$('#setHammerBody').value / 100, 0.05, 0.6);
+    S.cfg.hammerShadow = U.clamp(+$('#setHammerShadow').value, 1, 6);
+    S.cfg.hammerRange = U.clamp(+$('#setHammerRange').value, 0, 2);
+    S.cfg.runInPct = U.clamp(+$('#setRunIn').value, 0, 50);
+    S.cfg.runInBars = U.clamp(Math.round(+$('#setRunInBars').value), 2, 250);
+    S.cfg.stopPct = U.clamp(+$('#setStopPct').value, 0.1, 25);
     S.cfg.requireVolume = $('#setRequireVol').checked;
     S.cfg.poll = U.clamp(+$('#setPoll').value || 20, 5, 300);
     S.cfg.tick = U.clamp(+$('#setTick').value || 5, 3, 120);
@@ -641,8 +974,12 @@ SD.boot = (function () {
   function specForTimeline() {
     const t = S.timeline;
     const pre = t.kind === 'intraday' || t.kind === 'live' ? S.cfg.prePost : false;
-    if (t.kind === 'custom') return { symbol: S.symbol, interval: t.interval, period1: t.period1, period2: t.period2, prePost: false };
-    return { symbol: S.symbol, interval: t.interval, range: t.range, prePost: pre };
+    // A half-set custom window has no period1/period2 to ask for, and a request with neither a range nor
+    // a pair of periods gets whatever Yahoo feels like answering — one bar, labelled Live. Fall back to
+    // the preset branch so an incomplete window reads as the default window instead of a broken one.
+    const whole = t.kind === 'custom' && Number.isFinite(t.period1) && Number.isFinite(t.period2);
+    if (whole) return { symbol: S.symbol, interval: t.interval, period1: t.period1, period2: t.period2, prePost: false };
+    return { symbol: S.symbol, interval: t.interval || '1d', range: t.range || '6mo', prePost: pre };
   }
 
   function resetBaseline() { S.seeded = false; S.knownSignals = {}; }
@@ -706,7 +1043,9 @@ SD.boot = (function () {
     return {
       base: S.cfg.base,
       proxy: S.cfg.proxy,
-      chain: S.cfg.chain ? SD.Data.DEFAULT_PROXY_CHAIN : [S.cfg.proxy],
+      // A hand-typed proxy is still somebody else's server, so the desk's own route goes in front of
+      // it too. `chain: true` means the built-in failover list, which already leads with the local one.
+      chain: S.cfg.chain ? SD.Data.DEFAULT_PROXY_CHAIN : SD.Data.localFirst([S.cfg.proxy]),
       home: S.cfg.home,
       timeout: 15000
     };
@@ -722,15 +1061,33 @@ SD.boot = (function () {
       if (gen !== S.gen) return;                       // superseded by a newer load or a manual feed
       // Preset ranges always span weeks; a near-empty payload is a relay fault, not a market.
       if (spec.range && (!series.bars || series.bars.length < 12)) throw new Error('relay returned only ' + (series.bars ? series.bars.length : 0) + ' bars');
+      /* The feed kept less history than the typed window, so the chart starts later than the box says.
+         Put that on the window label — a clipped tape that reads as the full run is a silent lie. */
+      if (series.windowClipped) {
+        S.timeline.label += ' · tape starts ' + U.isoDate(series.windowClipped.to);
+        U.toast(SD.Data.intervalWords(spec.interval) + ' history begins ' + U.isoDate(series.windowClipped.to) +
+          ', so the desk clipped your start date ' + U.isoDate(series.windowClipped.from) + ' to it. ' +
+          'Those earlier days read as ' + SD.Data.reachableIntervals(series.windowClipped.from).join(', ') + '.', 'warn', 9000);
+      }
       applySeries(series, { live: reachesNow(spec), spec });
       // A window that reaches the present is a live window, whatever chip produced it.
       if (reachesNow(spec)) startPolling(spec);
       else { S.pollSpec = null; clearLive(); }
     } catch (e) {
       if (gen !== S.gen) return;
-      setStatus('Feed error: ' + shortErr(e));
-      U.toast('Feed error: ' + shortErr(e) + ' — try a timeline chip, change the relay in Settings, or paste OHLCV.', 'err', 8000);
-      if (!S.model) demoFallback('No live data. Demo tape loaded so the engine stays inspectable.');
+      const msg = shortErr(e);
+      setStatus('Feed error: ' + msg);
+      /* An empty session window is a date problem, so the advice is the date boxes — telling someone
+         to change the relay because they picked a Sunday sends them to the wrong control. */
+      const dated = /no bars returned for/.test(msg);
+      const history = /older than the tape exists/.test(msg);
+      const advice = history ? ' — change the interval to 1 day, 1 week or 1 month and apply again.'
+        : dated ? ' — pick a day the venue traded, or widen the run of days.'
+        : ' — try a timeline chip, change the relay in Settings, or paste OHLCV.';
+      U.toast('Feed error: ' + msg + advice, 'err', 8000);
+      /* A date the trader can fix must not be papered over with synthetic bars; that is how a wrong
+         window turns into a chart that looks like data. */
+      if (!S.model && !dated && !history) demoFallback('No live data. Demo tape loaded so the engine stays inspectable.');
     } finally {
       if (gen === S.gen) { S.inFlight = false; showVeil(false); }
     }
@@ -776,6 +1133,10 @@ SD.boot = (function () {
     return prefix + S.series.symbol + ' · ' + S.series.granularity + ' · ' + S.series.bars.length + ' bars.';
   }
 
+  /* A window that ends today really does tick, but calling it "Live" alone hides that the trader is
+     reading a chosen set of days, so the lead names both facts. */
+  function tapeLead() { return S.timeline.kind === 'custom' ? 'Live window · ' : 'Live · '; }
+
   function applySeries(series, o) {
     S.series = series;
     S.spec = o.spec;
@@ -790,10 +1151,15 @@ SD.boot = (function () {
       dot.classList.add('is-on'); dot.classList.remove('is-wait'); dot.title = 'Price tick is live';
     }
     S.model = SD.Analysis.run(series, S.cfg);
+    // Drawings belong to a tape, not to a canvas: same symbol and interval, same shapes.
+    SD.Draw.load(series.symbol, series.granularity);
+    // So does a trade book: switching the tape switches the bloter, and switching back restores it.
+    SD.Sim.load(series.symbol, series.granularity);
+    syncSimBar();
     renderQuote();
     draw();
     renderPanels();
-    setStatus(tapeStatus(o.demo ? 'Demo tape. ' : o.manual ? 'Manual feed. ' : o.live ? 'Live · ' : 'Loaded '));
+    setStatus(tapeStatus(o.demo ? 'Demo tape. ' : o.manual ? 'Manual feed. ' : o.live ? tapeLead() : 'Loaded '));
     $('#liveBadge').classList.toggle('is-off', !S.isLive);
     $('#updatedText').textContent = 'updated ' + U.fmtClock(Date.now(), 'UTC') + 'Z';
     // Only a live repaint mid-session announces; the first pass just seeds the known set.
@@ -810,6 +1176,10 @@ SD.boot = (function () {
     // Rows share the engine settings and cached series; the scan table scores off those same rows.
     if (SD.Watch) SD.Watch.reload();
     if (SD.Scan) SD.Scan.reload();
+    if (SD.Screen) SD.Screen.refresh();
+    if (SD.Holdings) SD.Holdings.reload();
+    // Trend windows are re-classified from tapes already on this desk — no relay request.
+    if (SD.Trend) SD.Trend.refresh();
     if (!S.series) return;
     S.model = SD.Analysis.run(S.series, S.cfg);
     draw();
@@ -829,8 +1199,11 @@ SD.boot = (function () {
       try {
         const series = await SD.Data.fetchSeries(spec, cfgForFetch());
         if (gen !== S.gen) return;             // superseded by a chip load or a pasted tape
-        // A relay that truncates the payload must never replace a good tape with a stub.
-        if (!series.bars || series.bars.length < 12) throw new Error('relay returned only ' + (series.bars ? series.bars.length : 0) + ' bars');
+        /* A relay that truncates the payload must never replace a good tape with a stub — but how many
+           bars are "good" depends on the window that was asked for, and that rule is SD.Data's. */
+        const n = series.bars ? series.bars.length : 0;
+        const prevN = S.series && S.series.bars ? S.series.bars.length : 0;
+        if (SD.Data.isThinPayload(spec, n, prevN)) throw new Error('relay returned only ' + n + ' bars');
         const prev = S.series && S.series.bars.length ? S.series.bars[S.series.bars.length - 1] : null;
         const last = series.bars[series.bars.length - 1];
         const changed = !prev || last.t !== prev.t || last.c !== prev.c;
@@ -988,7 +1361,14 @@ SD.boot = (function () {
       chg.textContent = U.fmtPct(pct) + ' (' + U.fmtPrice(px - base, S.model.dec) + ')';
       chg.className = 'qs-v ' + (pct >= 0 ? 'pos' : 'neg');
     }
-    $('#qsSession').textContent = sessionText(S.series);
+    setSession(sessionText(S.series));
+  }
+
+  /* The session cell truncates at 148px on a desktop, so the full string goes on its tooltip. */
+  function setSession(txt) {
+    const el = $('#qsSession');
+    el.textContent = txt;
+    el.title = txt;
   }
 
   function tweenPrice(el, from, to, prefix, dec) {
@@ -1027,17 +1407,30 @@ SD.boot = (function () {
   }
 
   /* ------------------------------------------------------------------ drawing */
+  /* The simulator paints through this renderer's layout but stores bar timestamps, so it has to be told
+     which tape is on the canvas *before* the frame is drawn — otherwise a fill on the newest replay step
+     would be resolved against the previous bar set and would miss its own marker. */
+  function simView() {
+    return { model: S.model, dec: S.model.dec, interval: S.series.granularity, tz: S.series.timezone };
+  }
+
   function draw() {
     if (!S.model) return;
     S.studies = studiesFor(S.model);
-    SD.Chart.render(S.model, Object.assign({}, S.chartOpts, {
+    SD.Sim.attach(simView());
+    const lay = SD.Chart.render(S.model, Object.assign({}, S.chartOpts, {
       tz: S.series.timezone,
       interval: S.series.granularity,
       live: S.isLive && !S.replay,
       mouseY: S.mouseY,
       studies: S.studies,
-      replay: S.replay ? { total: S.replay.total } : null
+      replay: S.replay ? { total: S.replay.total } : null,
+      draw: SD.Draw.layer(),
+      sim: SD.Sim.layer()
     }));
+    /* The renderer owns the scale, so the drawing layer is told what it was — every anchor under the
+       cursor is converted back through the same frame that just painted the bars. */
+    if (lay) SD.Draw.attach({ geom: lay, model: S.model, dec: S.model.dec, interval: S.series.granularity, tz: S.series.timezone });
     renderLegend();
   }
 
@@ -1092,21 +1485,46 @@ SD.boot = (function () {
       const i = SD.Chart.indexAt(e.clientX, S.model);
       SD.Chart.setHover(i);
       S.hoverI = i;
+      S.lastHover = i;
+      /* The drawing layer sees the same move: it keeps the draft under the cursor and decides the
+         cursor glyph, so a shape being dragged never has to guess where the chart thinks it is. */
+      cv.style.cursor = SD.Draw.pointer('move', e.clientX - rect.left, e.clientY - rect.top, { shift: e.shiftKey, alt: e.altKey });
       if (raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
         draw();
-        paintTip(i, e.clientX - rect.left, e.clientY - rect.top, rect);
+        // A tooltip floating under a shape being drawn hides the anchor, so it stands aside.
+        if (SD.Draw.busy()) tip.hidden = true;
+        else paintTip(i, e.clientX - rect.left, e.clientY - rect.top, rect);
       });
+    });
+    cv.addEventListener('mousedown', e => {
+      if (!S.model || e.button !== 0) return;
+      if (e.target !== cv) return;
+      e.preventDefault();
+      const rect = cv.getBoundingClientRect();
+      cv.style.cursor = SD.Draw.pointer('down', e.clientX - rect.left, e.clientY - rect.top, { shift: e.shiftKey, alt: e.altKey });
+    });
+    // The button can be released outside the canvas; the shape must still close.
+    window.addEventListener('mouseup', e => {
+      if (!S.model) return;
+      const rect = cv.getBoundingClientRect();
+      const cur = SD.Draw.pointer('up', e.clientX - rect.left, e.clientY - rect.top, { shift: e.shiftKey, alt: e.altKey });
+      if (cur !== 'default') cv.style.cursor = cur;
+    });
+    cv.addEventListener('dblclick', e => {
+      const rect = cv.getBoundingClientRect();
+      SD.Draw.editHit(e.clientX - rect.left, e.clientY - rect.top);
     });
     cv.addEventListener('mouseleave', () => {
       SD.Chart.setHover(-1); S.mouseY = undefined; S.hoverI = -1;
+      SD.Draw.pointer('leave');
       tip.hidden = true; draw();
     });
 
     function paintTip(i, x, y, rect) {
       const m = S.model, b = m.bars[i];
-      if (!b) { tip.hidden = true; return; }
+      if (!b || SD.Draw.busy()) { tip.hidden = true; return; }
       const prev = m.bars[i - 1];
       const chg = prev ? 100 * (b.c - prev.c) / prev.c : 0;
       const swing = m.swings.find(s => s.i === i);
@@ -1138,14 +1556,16 @@ SD.boot = (function () {
   /* ------------------------------------------------------------------ panels */
   function renderQuote() {
     const s = S.series, m = S.model;
-    const resolved = s.resolvedFrom ? s.symbol + '  ← ' + s.resolvedFrom : s.symbol;
     /* The class reads a ticker aloud, so the company it belongs to must be on the screen next to it. */
     const full = SD.Tickers.nameOf(s.symbol) || SD.Tickers.nameOf(s.resolvedFrom || '');
-    $('#qsName').innerHTML = (full ? '<span class="qs-full">' + U.escapeHtml(full) + '</span><br>' : '') +
+    const matched = s.resolvedFrom ? '  ← ' + s.resolvedFrom +
+      (s.triedSymbols && s.triedSymbols.length > 1 ? ' (tried ' + s.triedSymbols.join(', ') + ')' : '') : '';
+    /* One line, ellipsised: the strip's height is the header's height, and a name that wrapped took
+       the whole quote row with it. The tooltip carries the full string. */
+    $('#qsName').innerHTML = (full ? '<span class="qs-full">' + U.escapeHtml(full) + '</span> · ' : '') +
       U.escapeHtml(s.symbol) + ' <span class="muted">· ' + U.escapeHtml(s.exchange) + '</span>' +
-      (s.resolvedFrom ? '<br><span class="qs-sub">matched from ' + U.escapeHtml(s.resolvedFrom) +
-        (s.triedSymbols && s.triedSymbols.length > 1 ? ' (tried ' + U.escapeHtml(s.triedSymbols.join(', ')) + ')' : '') + '</span>' : '');
-    $('#qsName').title = resolved + ' · ' + s.timezone;
+      (s.resolvedFrom ? '<span class="qs-sub">' + U.escapeHtml(matched) + '</span>' : '');
+    $('#qsName').title = (full ? full + ' · ' : '') + s.symbol + ' · ' + s.exchange + matched + ' · ' + s.timezone;
     const cur = CUR_SYM[s.currency] || (s.currency + ' ');
     const lastEl = $('#qsLast');
     if (lastEl._tweenRaf) { cancelAnimationFrame(lastEl._tweenRaf); lastEl._tweenRaf = 0; }
@@ -1157,7 +1577,7 @@ SD.boot = (function () {
     const chgEl = $('#qsChg');
     chgEl.textContent = U.fmtPct(pct) + ' (' + U.fmtPrice(m.last.c - base, m.dec) + ')';
     chgEl.className = 'qs-v ' + (pct >= 0 ? 'pos' : 'neg');
-    $('#qsSession').textContent = sessionText(s);
+    setSession(sessionText(s));
     $('#qsRvol').textContent = rvolTxt(m.volume.rvol);
     $('#barCount').textContent = m.bars.length + ' bars';
     $('#spanLabel').textContent = S.timeline.label + ' · ' + s.granularity + ' · via ' + (s.via || '—') + ' · ' + s.currency;
@@ -1189,6 +1609,10 @@ SD.boot = (function () {
     renderVerdict(m);
     renderSignals(m);
     renderWatch(m);
+    renderDojis(m);
+    renderDojiTable(m);
+    renderHammers(m);
+    renderHammerTable(m);
     renderLevels(m);
     renderSwingTable(m);
     renderEventTable(m);
@@ -1284,6 +1708,221 @@ SD.boot = (function () {
     $$('#watchList .sig').forEach(el => U.on(el, 'click', () => focusBar(+el.dataset.i)));
   }
 
+  /* ------------------------------------------------------------------ dojis */
+  /* The three numbers the class asks for, in one place: buy above, sell below, stop. Trend comes
+     from the engine's own state at that bar, so an uptrend doji and a downtrend doji never print the
+     same plan. "armed" means neither extreme has been accepted yet — the level is still live. */
+  function dojiStatusTxt(d, m) {
+    if (!d.hit) return d.closed ? '<span class="pill warn">unset · armed</span>' : '<span class="pill flat">forming</span>';
+    const dir = d.hit.dir === 'up' ? 'accepted above' : 'accepted below';
+    const vol = d.hit.confirmed ? (d.hit.sustain ? 'volume + ' + d.hit.held + ' holds' : 'volume, ' + d.hit.held + ' hold' + (d.hit.held === 1 ? '' : 's'))
+      : (m.dojis.noVol ? 'no volume series' : 'quiet — volume ' + rvolTxt(d.hit.rvol));
+    return '<span class="pill ' + (d.hit.dir === 'up' ? 'up' : 'down') + '">' + dir + '</span>' +
+      '<span class="muted">' + vol + (d.hit.date ? ' · accepted on ' + d.hit.date : '') +
+        (d.hit.sustain && d.hit.confirmed ? ' → signal-grade' : ' → observation') + '</span>';
+  }
+
+  function trendPill(d) {
+    const cls = d.trendLabel === 'uptrend' ? 'up' : d.trendLabel === 'downtrend' ? 'down' : 'flat';
+    const arrow = d.trendLabel === 'uptrend' ? '↑' : d.trendLabel === 'downtrend' ? '↓' : '→';
+    return '<span class="pill ' + cls + '">' + arrow + ' ' + d.trendLabel + '</span>';
+  }
+
+  /* Week 2's checklist, printed under the desk's own numbers. The class prices the same candle off
+     its raw extremes — buy above the high, stop at the low, 1:1.5 target — and only takes it when
+     every rule passes. Both books sit side by side because they answer different questions: the desk
+     asks what the structure supports, the lesson asks whether this one candle is a trade. */
+  function bookLine(d, m) {
+    const b = d.book;
+    if (!b) return '';
+    const cls = b.tradeable ? (b.side === 'short' ? 'bear' : 'bull') : 'warn';
+    const why = b.reasons.length ? U.escapeHtml(b.reasons[0]) : U.escapeHtml(b.sideSrc);
+    return '<div class="book ' + cls + '">' +
+      '<span class="book-tag">Class book · ' + b.verdict + '</span>' +
+      (b.side ? '<span>' + b.side + ' <b>' + U.fmtPrice(b.entry, m.dec) + '</b> · stop <b>' + U.fmtPrice(b.stop, m.dec) +
+        '</b> (' + U.round(b.cost, 2) + '% ' + (b.intraday ? 'cost — the ' + b.stopCap + '% budget is a daily rule'
+          : 'of a ' + b.stopCap + '% budget') + ') · target <b>' + U.fmtPrice(b.target, m.dec) +
+        '</b> (' + U.round(b.gainPct, 2) + '%)</span>' : '<span>no side to plan</span>') +
+      '<span class="muted">' + why + (b.reasons.length > 1 ? ' (+' + (b.reasons.length - 1) + ' more)' : '') + '</span>' +
+      '<span class="muted">run-in ' + (isFinite(b.runIn) ? U.round(b.runIn, 1) + '% / ' + b.back + ' bars' : 'n/a') +
+        ' · needs ' + b.runInNeed + '%</span>' +
+      (b.follow.filled ? '<span class="muted">next candle took it on ' + b.follow.date + ', +' + b.follow.filled + ' bar(s) · ' + b.follow.outcome +
+        (b.follow.bars ? ' after ' + b.follow.bars : '') + ' · best ' + U.round(b.follow.best, 2) + '% · worst ' +
+        U.round(b.follow.worst, 2) + '% · close after ' + BK.hold + ' ' + U.round(b.follow.gain5, 2) + '%</span>'
+        : b.side ? '<span class="muted">the level was never taken in the next ' + BK.fill + ' candles</span>' : '') +
+      '</div>';
+  }
+
+  function renderDojis(m) {
+    const host = $('#dojiList');
+    const d = m.dojis;
+    if (!host) return;
+    const counts = d.counts;
+    $('#dojiCount').textContent = d.list.length + (d.skipped ? ' · ' + d.skipped + ' quiet' : '');
+    if (!d.list.length) {
+      host.innerHTML = '<p class="muted">No bar on this tape has a body under ' + U.round(d.bodyMax * 100, 0) +
+        '% of its range' + (d.skipped ? ' that also traded a ' + U.round(d.minRange, 2) + '× ATR range' : '') + '. Widen the window, or lower the thresholds in Settings.</p>';
+      return;
+    }
+    const show = d.list.slice().reverse().slice(0, 6);
+    host.innerHTML = show.map(x =>
+      '<div class="sig ' + (x.trendLabel === 'uptrend' ? 'bull' : x.trendLabel === 'downtrend' ? 'bear' : 'warn') + '" data-i="' + x.i + '">' +
+      '<div class="sig-h">' + U.escapeHtml(x.label) + ' ' + trendPill(x) +
+      '<time>' + U.fmtBarTime(x.t, m.series.granularity, m.series.timezone) + '</time></div>' +
+      '<div class="doji-nums">' +
+      '<div><span>Buy above</span><b>' + U.fmtPrice(x.buyAbove, m.dec) + '</b></div>' +
+      '<div><span>Sell below</span><b>' + U.fmtPrice(x.sellBelow, m.dec) + '</b></div>' +
+      '<div><span>Stop ' + (x.stopSide === 'short' ? '(short)' : '(long)') + '</span><b>' + U.fmtPrice(x.stop, m.dec) + '</b></div>' +
+      '</div>' +
+      '<div class="sig-b">' + U.escapeHtml(x.shapeNote) + ' · ' + U.escapeHtml(x.stopSrc) +
+      (isFinite(x.riskPct) ? ' · risk ' + U.round(x.riskPct, 2) + '%' : '') +
+      (isFinite(x.rr) ? ' · ' + U.round(x.rr, 2) + 'R to ' + U.fmtPrice(x.target, m.dec) : '') + '</div>' +
+      bookLine(x, m) +
+      '<div class="sig-m"><span>' + dojiStatusTxt(x, m) + '</span><span>' + x.ago + ' bars ago</span>' +
+      '<span>ATR ' + U.fmtPrice(x.atr, m.dec) + '</span><span>range ' + U.round(x.rangeAtr, 2) + '× ATR</span>' +
+      '<span>RVOL ' + rvolTxt(x.rvol) + '</span></div></div>'
+    ).join('');
+    $$('#dojiList .sig').forEach(el => U.on(el, 'click', () => focusBar(+el.dataset.i)));
+  }
+
+  function bookCellTxt(d, m) {
+    const b = d.book;
+    if (!b) return '—';
+    return b.verdict + (b.side ? ' · ' + b.side + ' ' + U.fmtPrice(b.entry, m.dec) + ' → stop ' + U.fmtPrice(b.stop, m.dec) +
+      ' (' + U.round(b.cost, 2) + '%) → T ' + U.fmtPrice(b.target, m.dec) : '');
+  }
+
+  function renderDojiTable(m) {
+    const table = $('#dojiTable');
+    if (!table) return;
+    const cols = ['Bar', 'Type', 'Trend', 'Doji high', 'Doji low', 'Buy above', 'Sell below', 'Stop', 'Risk %', 'R:R', 'RVOL', 'Class book', 'Status'];
+    table.querySelector('thead').innerHTML = '<tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr>';
+    const list = m.dojis.list.slice().reverse().slice(0, 40);
+    if (!list.length) {
+      table.querySelector('tbody').innerHTML = '<tr><td colspan="' + cols.length +
+        '" class="muted">No doji passes the body/range test on this tape.</td></tr>';
+      return;
+    }
+    table.querySelector('tbody').innerHTML = list.map(x => {
+      const status = x.hit
+        ? (x.hit.dir === 'up' ? 'accepted above' : 'accepted below') + (x.hit.confirmed ? ' · confirmed' : ' · quiet') +
+          (x.hit.date ? ' on ' + x.hit.date : '')
+        : (x.closed ? 'armed — neither side taken' : 'forming bar');
+      return '<tr data-i="' + x.i + '"><td>' + U.fmtBarTime(x.t, m.series.granularity, m.series.timezone) + '</td>' +
+        '<td>' + U.escapeHtml(x.label) + '</td>' +
+        '<td>' + trendPill(x) + '</td>' +
+        '<td class="num">' + U.fmtPrice(x.h, m.dec) + '</td><td class="num">' + U.fmtPrice(x.l, m.dec) + '</td>' +
+        '<td class="num up">' + U.fmtPrice(x.buyAbove, m.dec) + '</td>' +
+        '<td class="num down">' + U.fmtPrice(x.sellBelow, m.dec) + '</td>' +
+        '<td class="num">' + U.fmtPrice(x.stop, m.dec) + '</td>' +
+        '<td class="num">' + (isFinite(x.riskPct) ? U.round(x.riskPct, 2) + '%' : '—') + '</td>' +
+        '<td class="num">' + (isFinite(x.rr) ? U.round(x.rr, 2) : '—') + '</td>' +
+        '<td class="num">' + rvolTxt(x.rvol) + '</td>' +
+        '<td class="muted" style="white-space:normal">' + U.escapeHtml(bookCellTxt(x, m)) + '</td>' +
+        '<td class="muted" style="white-space:normal">' + U.escapeHtml(status) + ' · ' + U.escapeHtml(x.stopSrc) + '</td></tr>';
+    }).join('');
+    $$('#dojiTable tbody tr').forEach(tr => { if (tr.dataset.i) U.on(tr, 'click', () => focusBar(+tr.dataset.i)); });
+  }
+
+  /* ------------------------------------------------------------------ hammers */
+  /* The long-shadow family, named by the trend it tried to reverse. Every print keeps its outcome:
+     a hammer whose low was later taken is reported as a failed print, not deleted — a reversal book
+     that only shows its wins cannot be graded in class. */
+  function hammerStatusTxt(d, m) {
+    if (!d.hit) {
+      return d.closed ? '<span class="pill info">armed · unset</span><span class="muted">neither extreme accepted yet</span>'
+        : '<span class="pill flat">forming</span><span class="muted">bar still open</span>';
+    }
+    const vol = d.hit.confirmed ? 'volume ' + rvolTxt(d.hit.rvol) + ' · ' + d.hit.held + ' hold' + (d.hit.held === 1 ? '' : 's')
+      : (m.hammers.noVol ? 'no volume series' : 'quiet — volume ' + rvolTxt(d.hit.rvol));
+    if (d.outcome === 'reversed') {
+      return '<span class="pill ' + (d.impl === 'bull' ? 'up' : 'down') + '">reversal held</span>' +
+        '<span class="muted">' + (d.hit.dir === 'up' ? 'accepted above' : 'accepted below') +
+        (d.hit.date ? ' on ' + d.hit.date : '') + ' · ' + vol +
+        (d.follow ? ' · ' + d.follow.kind + (d.follow.date ? ' on ' + d.follow.date : '') +
+          (d.hit.confirmed ? ' → signal-grade' : ' → observation') : '') + '</span>';
+    }
+    if (d.outcome === 'failed') {
+      return '<span class="pill warn">print failed</span>' +
+        '<span class="muted">' + (d.hit.dir === 'up' ? 'accepted above' : 'accepted below') +
+        (d.hit.date ? ' on ' + d.hit.date : '') + ' against the ' +
+        d.trendLabel + ' read · ' + vol + (d.follow ? ' · ' + d.follow.kind +
+          (d.follow.date ? ' on ' + d.follow.date : '') + ' printed later' : '') + '</span>';
+    }
+    return '<span class="pill flat">no trend to reverse</span>' +
+      '<span class="muted">' + (d.hit.dir === 'up' ? 'accepted above' : 'accepted below') +
+      (d.hit.date ? ' on ' + d.hit.date : '') + ' · ' + vol + '</span>';
+  }
+
+  function renderHammers(m) {
+    const host = $('#hammerList');
+    const d = m.hammers;
+    if (!host) return;
+    $('#hammerCount').textContent = d.list.length +
+      (d.resolved.reversed + d.resolved.failed ? ' · ' + d.resolved.reversed + ' held / ' + d.resolved.failed + ' failed' : '');
+    if (!d.list.length) {
+      host.innerHTML = '<p class="muted">No bar on this tape has a body under ' + U.round(d.bodyMax * 100, 0) +
+        '% of its range with a shadow ' + U.round(d.shadowMin, 1) + '× that body' +
+        (d.skipped ? ', or every print was quieter than ' + U.round(d.minRange, 2) + '× ATR' : '') +
+        '. Widen the window, or loosen the thresholds in Settings.</p>';
+      return;
+    }
+    const show = d.list.slice().reverse().slice(0, 6);
+    host.innerHTML = show.map(x =>
+      '<div class="sig ' + (x.impl === 'bull' ? 'bull' : x.impl === 'bear' ? 'bear' : 'warn') + '" data-i="' + x.i + '">' +
+      '<div class="sig-h">' + U.escapeHtml(x.label) + ' ' + trendPill(x) +
+      (x.atEdge ? '<span class="pill info">at a swing</span>' : '') +
+      '<time>' + U.fmtBarTime(x.t, m.series.granularity, m.series.timezone) + '</time></div>' +
+      '<div class="doji-nums">' +
+      '<div><span>Buy above</span><b>' + U.fmtPrice(x.buyAbove, m.dec) + '</b></div>' +
+      '<div><span>Sell below</span><b>' + U.fmtPrice(x.sellBelow, m.dec) + '</b></div>' +
+      '<div><span>Stop ' + (x.stopSide === 'short' ? '(short)' : '(long)') + '</span><b>' + U.fmtPrice(x.stop, m.dec) + '</b></div>' +
+      '</div>' +
+      '<div class="sig-b">' + U.escapeHtml(x.shapeNote) + ' · ' + U.escapeHtml(x.stopSrc) +
+      (isFinite(x.riskPct) ? ' · risk ' + U.round(x.riskPct, 2) + '%' : '') +
+      (isFinite(x.rr) ? ' · ' + U.round(x.rr, 2) + 'R to ' + U.fmtPrice(x.target, m.dec) : '') + '</div>' +
+      bookLine(x, m) +
+      '<div class="sig-m"><span>' + hammerStatusTxt(x, m) + '</span><span>' + x.ago + ' bars ago</span>' +
+      '<span>ATR ' + U.fmtPrice(x.atr, m.dec) + '</span><span>range ' + U.round(x.rangeAtr, 2) + '× ATR</span>' +
+      '<span>RVOL ' + rvolTxt(x.rvol) + '</span></div></div>'
+    ).join('');
+    $$('#hammerList .sig').forEach(el => U.on(el, 'click', () => focusBar(+el.dataset.i)));
+  }
+
+  function renderHammerTable(m) {
+    const table = $('#hammerTable');
+    if (!table) return;
+    const cols = ['Bar', 'Print', 'Trend', 'Shadow', 'Bar high', 'Bar low', 'Buy above', 'Sell below', 'Stop', 'Risk %', 'R:R', 'RVOL', 'Class book', 'Outcome'];
+    table.querySelector('thead').innerHTML = '<tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr>';
+    const list = m.hammers.list.slice().reverse().slice(0, 40);
+    if (!list.length) {
+      table.querySelector('tbody').innerHTML = '<tr><td colspan="' + cols.length +
+        '" class="muted">No bar passes the hammer shape test on this tape.</td></tr>';
+      return;
+    }
+    table.querySelector('tbody').innerHTML = list.map(x => {
+      const on = x.hit && x.hit.date ? ' on ' + x.hit.date : '';
+      const outcome = !x.hit ? (x.closed ? 'armed — neither side taken' : 'forming bar')
+        : x.outcome === 'reversed' ? 'reversal held · ' + (x.hit.confirmed ? 'volume-accepted' : 'quiet close-through') + on
+          : x.outcome === 'failed' ? 'failed — resolved against the ' + x.trendLabel + on
+            : 'no trend to reverse' + (x.hit.date ? ' · accepted on ' + x.hit.date : '');
+      return '<tr data-i="' + x.i + '"><td>' + U.fmtBarTime(x.t, m.series.granularity, m.series.timezone) + '</td>' +
+        '<td>' + U.escapeHtml(x.label) + (x.atEdge ? ' <span class="pill info">edge</span>' : '') + '</td>' +
+        '<td>' + trendPill(x) + '</td>' +
+        '<td class="num">' + (x.family === 'lower' ? 'lower' : 'upper') + ' ' + U.round(x.shadowBody, 1) + '×</td>' +
+        '<td class="num">' + U.fmtPrice(x.h, m.dec) + '</td><td class="num">' + U.fmtPrice(x.l, m.dec) + '</td>' +
+        '<td class="num up">' + U.fmtPrice(x.buyAbove, m.dec) + '</td>' +
+        '<td class="num down">' + U.fmtPrice(x.sellBelow, m.dec) + '</td>' +
+        '<td class="num">' + U.fmtPrice(x.stop, m.dec) + '</td>' +
+        '<td class="num">' + (isFinite(x.riskPct) ? U.round(x.riskPct, 2) + '%' : '—') + '</td>' +
+        '<td class="num">' + (isFinite(x.rr) ? U.round(x.rr, 2) : '—') + '</td>' +
+        '<td class="num">' + rvolTxt(x.rvol) + '</td>' +
+        '<td class="muted" style="white-space:normal">' + U.escapeHtml(bookCellTxt(x, m)) + '</td>' +
+        '<td class="muted" style="white-space:normal">' + U.escapeHtml(outcome) + ' · ' + U.escapeHtml(x.stopSrc) + '</td></tr>';
+    }).join('');
+    $$('#hammerTable tbody tr').forEach(tr => { if (tr.dataset.i) U.on(tr, 'click', () => focusBar(+tr.dataset.i)); });
+  }
+
   function renderLevels(m) {
     const rows = m.readouts.map(r =>
       '<tr><td>' + U.escapeHtml(r.k) + '</td><td>' + U.escapeHtml(r.v) + '</td></tr>' +
@@ -1349,6 +1988,9 @@ SD.boot = (function () {
       '<b>Studies</b> are descriptive: an MA or an oscillator never overrides the structure gate, and warm-up bars are left blank rather than faked. ' +
       'Fibonacci is measured across the two newest confirmed swings. Replay re-runs the whole engine on a truncated tape. ' +
       '<b>Quote tick:</b> the last price is re-read on its own fast clock and repaints the forming bar; the verdict, signals and score only move when the full tape is re-read, so a tick can move the price but never mint a signal. ' +
+      '<b>Doji:</b> a bar whose body is under ' + U.round(S.cfg.dojiBody * 100, 0) + '% of its own range gets three numbers — buy above its high, sell below its low, both padded by the break margin, and a stop at the nearer of its own extreme or the closest confirmed swing. ' +
+      'Each print is labelled with the structure the engine knew <i>at that bar</i>, so an uptrend doji and a downtrend doji never share a plan; a doji is indecision, and only a later close beyond the level with volume makes it a signal. ' +
+      '<b>Hammer family:</b> one shape test — body under ' + U.round(S.cfg.hammerBody * 100, 0) + '% of the range, dominant shadow at least ' + U.round(S.cfg.hammerShadow, 1) + '× the body, far shadow no bigger than the body — and the <i>trend at that bar</i> names it: lower shadow in a decline is a hammer, in a rise a hanging man; upper shadow in a decline an inverted hammer, in a rise a shooting star. A body-less bar stays in the doji book, so nothing is priced twice. Every print keeps its verdict: <b>reversed</b> only when a later bar closes beyond the level with volume, <b>failed</b> when it resolves against the trend it was trading in, and follow-through needs a confirmed higher low (bullish) or lower high (bearish) after the bar. ' +
       '<b>Market row:</b> a chip loads that index\'s own tape, and the same names work typed in the box — NIFTY, SENSEX, BANKNIFTY, SPX — each reaching its series before any scrip guess is tried.';
   }
 
@@ -1382,10 +2024,59 @@ SD.boot = (function () {
     return U.round(v, 2) + '×';
   }
 
+  function bookCsv(d) {
+    const b = d.book;
+    return {
+      book_verdict: b.verdict, book_tradeable: b.tradeable ? 'YES' : 'no', book_side: b.side || '',
+      book_entry: isFinite(b.entry) ? U.round(b.entry, 6) : '',
+      book_stop: isFinite(b.stop) ? U.round(b.stop, 6) : '',
+      book_target: isFinite(b.target) ? U.round(b.target, 6) : '',
+      book_stop_cost_pct: isFinite(b.cost) ? U.round(b.cost, 3) : '',
+      book_target_gain_pct: isFinite(b.gainPct) ? U.round(b.gainPct, 3) : '',
+      book_run_in_pct: isFinite(b.runIn) ? U.round(b.runIn, 3) : '',
+      book_run_in_bars: b.back, book_run_in_needed_pct: b.runInNeed, book_stop_budget_pct: b.stopCap,
+      book_open_close_pct: isFinite(b.ocPct) ? U.round(b.ocPct, 4) : '',
+      book_failed_gates: b.reasons.join(' | '),
+      book_next_candle: b.follow.filled ? 'filled +' + b.follow.filled : b.follow.outcome,
+      book_next_candle_date: b.follow.date || '',
+      book_result: b.follow.outcome + (b.follow.bars ? ' after ' + b.follow.bars + ' bar(s)' : '')
+    };
+  }
+
   function exportAs(kind) {
     if (!S.model) return;
     const m = S.model;
-    if (kind === 'events-csv') {
+    if (kind === 'doji-csv') {
+      const rows = m.dojis.list.map(d => Object.assign({
+        symbol: m.series.symbol, interval: m.series.granularity,
+        bar_utc: new Date(d.t).toISOString(), bar_date: d.date || '', type: d.label, trend: d.trendLabel, structure: d.state,
+        doji_high: U.round(d.h, 6), doji_low: U.round(d.l, 6),
+        buy_above: U.round(d.buyAbove, 6), sell_below: U.round(d.sellBelow, 6),
+        stop: isFinite(d.stop) ? U.round(d.stop, 6) : '', stop_source: d.stopSrc,
+        risk_pct: isFinite(d.riskPct) ? U.round(d.riskPct, 3) : '',
+        rvol: isFinite(d.rvol) ? U.round(d.rvol, 3) : '',
+        status: d.hit ? (d.hit.dir + '_accepted' + (d.hit.confirmed ? '_confirmed' : '_quiet')) : (d.closed ? 'armed' : 'forming'),
+        status_bar_date: d.hit ? (d.hit.date || '') : ''
+      }, bookCsv(d)));
+      if (!rows.length) { U.toast('No doji passes the test on this tape.', 'warn'); return; }
+      U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_dojis.csv', U.toCsv(rows), 'text/csv');
+    } else if (kind === 'hammer-csv') {
+      const rows = m.hammers.list.map(d => Object.assign({
+        symbol: m.series.symbol, interval: m.series.granularity,
+        bar_utc: new Date(d.t).toISOString(), bar_date: d.date || '', print: d.label, shadow: d.family, trend: d.trendLabel, structure: d.state,
+        implication: d.impl, shadow_body: U.round(d.shadowBody, 3), far_shadow_body: U.round(d.farShadow / d.body, 3),
+        bar_high: U.round(d.h, 6), bar_low: U.round(d.l, 6),
+        buy_above: U.round(d.buyAbove, 6), sell_below: U.round(d.sellBelow, 6),
+        stop: isFinite(d.stop) ? U.round(d.stop, 6) : '', stop_source: d.stopSrc,
+        risk_pct: isFinite(d.riskPct) ? U.round(d.riskPct, 3) : '',
+        at_edge: d.atEdge ? 'YES' : 'no', rvol: isFinite(d.rvol) ? U.round(d.rvol, 3) : '',
+        outcome: d.outcome, status: d.hit ? (d.hit.dir + '_accepted' + (d.hit.confirmed ? '_confirmed' : '_quiet')) : (d.closed ? 'armed' : 'forming'),
+        status_bar_date: d.hit ? (d.hit.date || '') : '',
+        follow_through: d.follow ? (d.follow.kind + ' @ ' + U.round(d.follow.price, 6) + (d.follow.date ? ' on ' + d.follow.date : '')) : ''
+      }, bookCsv(d)));
+      if (!rows.length) { U.toast('No hammer passes the shape test on this tape.', 'warn'); return; }
+      U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_hammers.csv', U.toCsv(rows), 'text/csv');
+    } else if (kind === 'events-csv') {
       const rows = m.events.map(ev => ({
         symbol: m.series.symbol, interval: m.series.granularity,
         bar_utc: new Date(ev.t).toISOString(), event: eventLabel(ev), side: ev.side,
@@ -1395,6 +2086,15 @@ SD.boot = (function () {
       }));
       if (!rows.length) { U.toast('No events to export.', 'warn'); return; }
       U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_events.csv', U.toCsv(rows), 'text/csv');
+    } else if (kind === 'draw-csv') {
+      if (!SD.Draw.count()) { U.toast('No drawings on this tape.', 'warn'); return; }
+      U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_drawings.csv', SD.Draw.csv(), 'text/csv');
+    } else if (kind === 'sim-csv') {
+      if (!SD.Sim.count()) { U.toast('No trades on this tape yet.', 'warn'); return; }
+      U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_trades.csv', SD.Sim.csv(), 'text/csv');
+    } else if (kind === 'sim-json') {
+      if (!SD.Sim.count()) { U.toast('No trades on this tape yet.', 'warn'); return; }
+      U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_trades.json', SD.Sim.exportJson(), 'application/json');
     } else {
       const snap = {
         generated_utc: new Date().toISOString(),
@@ -1413,7 +2113,30 @@ SD.boot = (function () {
         },
         signals: m.signals.map(s => ({ bar_utc: new Date(s.t).toISOString(), dir: s.dir, level: s.level, entry: s.entry, stop: s.stop, t1: s.t1, t2: s.t2, rvol: s.rvol, rr: s.rr })),
         unconfirmed: m.watch.map(e => ({ bar_utc: new Date(e.t).toISOString(), dir: e.dir, level: e.level, reasons: e.reasons })),
-        readouts: m.readouts
+        dojis: {
+          thresholds: { bodyRatio: m.dojis.bodyMax, minRangeAtr: m.dojis.minRange, breakMarginAtr: m.dojis.margin },
+          counts: m.dojis.counts, skippedQuiet: m.dojis.skipped,
+          armed: m.dojis.armed ? dojiOut(m.dojis.armed) : null,
+          list: m.dojis.list.map(dojiOut)
+        },
+        hammers: {
+          thresholds: { bodyRatio: m.hammers.bodyMax, shadowToBody: m.hammers.shadowMin, minRangeAtr: m.hammers.minRange, breakMarginAtr: m.hammers.margin },
+          counts: m.hammers.counts, resolved: m.hammers.resolved, skippedQuiet: m.hammers.skipped,
+          armed: m.hammers.armed ? hammerOut(m.hammers.armed) : null,
+          reversal: m.hammers.reversal ? hammerOut(m.hammers.reversal) : null,
+          list: m.hammers.list.map(hammerOut)
+        },
+        readouts: m.readouts,
+        /* The user's own shapes travel with the analysis: anchors are (bar, price), so a drawing
+           exported here re-lands on the same candles whoever opens it. */
+        drawings: SD.Draw.list(),
+        /* A replayed book belongs in the same export as the structure that produced it: this is the
+           evidence a lecture claims, so it should travel with the tape it came from. */
+        simulator: {
+          stats: SD.Sim.stats(),
+          position: SD.Sim.position(),
+          trades: SD.Sim.trades()
+        }
       };
       U.download(m.series.symbol.replace(/[^\w.]/g, '-') + '_structure.json', JSON.stringify(snap, null, 2), 'application/json');
     }
@@ -1427,10 +2150,54 @@ SD.boot = (function () {
         value_at_last_bar: U.round(t.atLast, 6)
       };
     }
+
+    function dojiOut(d) {
+      return {
+        bar_utc: new Date(d.t).toISOString(), type: d.label, trend: d.trendLabel, structure: d.state,
+        high: U.round(d.h, 6), low: U.round(d.l, 6), close: U.round(d.c, 6),
+        buy_above: U.round(d.buyAbove, 6), sell_below: U.round(d.sellBelow, 6),
+        stop: isFinite(d.stop) ? U.round(d.stop, 6) : null, stop_side: d.stopSide, stop_source: d.stopSrc,
+        long_stop: isFinite(d.longStop) ? U.round(d.longStop, 6) : null,
+        short_stop: isFinite(d.shortStop) ? U.round(d.shortStop, 6) : null,
+        risk_pct: isFinite(d.riskPct) ? U.round(d.riskPct, 3) : null,
+        r_to_target: isFinite(d.rr) ? U.round(d.rr, 3) : null,
+        bars_ago: d.ago,
+        class_book: { verdict: d.book.verdict, tradeable: d.book.tradeable, side: d.book.side,
+          side_from: d.book.sideSrc, entry: isFinite(d.book.entry) ? U.round(d.book.entry, 6) : null,
+          stop: isFinite(d.book.stop) ? U.round(d.book.stop, 6) : null,
+          target: isFinite(d.book.target) ? U.round(d.book.target, 6) : null,
+          cost_pct: isFinite(d.book.cost) ? U.round(d.book.cost, 3) : null,
+          gain_pct: isFinite(d.book.gainPct) ? U.round(d.book.gainPct, 3) : null,
+          run_in_pct: isFinite(d.book.runIn) ? U.round(d.book.runIn, 3) : null, run_in_bars: d.book.back,
+          run_in_needed: d.book.runInNeed, stop_budget_pct: d.book.stopCap,
+          open_close_pct: isFinite(d.book.ocPct) ? U.round(d.book.ocPct, 4) : null,
+          failed_gates: d.book.reasons,
+          gates: d.book.gates.map(x => ({ k: x.k, res: x.res, txt: x.txt })),
+          follow: { filled_bars: d.book.follow.filled, outcome: d.book.follow.outcome,
+            bars_after_fill: d.book.follow.bars, best_pct: isFinite(d.book.follow.best) ? U.round(d.book.follow.best, 3) : null,
+            worst_pct: isFinite(d.book.follow.worst) ? U.round(d.book.follow.worst, 3) : null,
+            close_after_hold_pct: isFinite(d.book.follow.gain5) ? U.round(d.book.follow.gain5, 3) : null } },
+        accepted: d.hit ? { bar_utc: new Date(d.hit.t).toISOString(), dir: d.hit.dir, holds: d.hit.held,
+          rvol: isFinite(d.hit.rvol) ? U.round(d.hit.rvol, 3) : null, confirmed: d.hit.confirmed } : null
+      };
+    }
+    function hammerOut(d) {
+      const o = dojiOut(d);
+      o.print = d.label; o.shadow_side = d.family; o.implication = d.impl;
+      o.shadow_to_body = U.round(d.shadowBody, 3);
+      o.far_shadow_to_body = U.round(d.farShadow / d.body, 3);
+      o.at_edge = d.atEdge; o.edge_level = isFinite(d.edge) ? U.round(d.edge, 6) : null;
+      o.outcome = d.outcome;
+      o.follow_through = d.follow ? { bar_utc: new Date(d.follow.t).toISOString(), kind: d.follow.kind,
+        price: U.round(d.follow.price, 6) } : null;
+      return o;
+    }
   }
 
   function copyTable(kind) {
-    const table = kind === 'swings' ? $('#swingTable') : $('#eventTable');
+    const table = kind === 'swings' ? $('#swingTable') : kind === 'dojis' ? $('#dojiTable')
+      : kind === 'hammers' ? $('#hammerTable') : kind === 'drawings' ? $('#drawTable')
+        : kind === 'trades' ? $('#simTable') : $('#eventTable');
     const txt = Array.from(table.querySelectorAll('tr')).map(tr =>
       Array.from(tr.children).map(td => td.textContent.trim()).join('\t')
     ).join('\n');
